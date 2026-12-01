@@ -4,15 +4,25 @@
   const $app = document.getElementById('app');
   const S = { me: null, cat: {}, view: 'tablero' };
   const DIAS = ['lun', 'mar', 'mie', 'jue', 'vie', 'sab', 'dom'];
-  const INC = { asistio: 'Asistió', falto: 'Faltó', incapacidad: 'Incapacidad', vacaciones: 'Vacaciones', descanso: 'Descanso' };
+  const INC = { asistio: 'Asistió', retardo: 'Retardo', falto: 'Faltó', incapacidad: 'Incapacidad', vacaciones: 'Vacaciones', descanso: 'Descanso' };
 
   /* ── utilidades ── */
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pesos = (v) => { const n = Number(v); return Number.isFinite(n) ? (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'; };
   const qty = (v) => Number(v).toLocaleString('en-US', { maximumFractionDigits: 3 });
   const hoy = () => { const d = new Date(Date.now() - 6 * 3600e3); return d.toISOString().slice(0, 10); };
-  const lunes = (f) => { const d = new Date((f || hoy()) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
   const dias = (f, n) => { const d = new Date(f + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  // Inicio de la semana OPERATIVA (misma regla que money.js inicioSemana). En NeoHaul la semana corre de jueves a miércoles.
+  const dowIni = () => (S.me && Number.isInteger(S.me.semana_inicio) ? S.me.semana_inicio : 0);
+  const lunes = (f) => {
+    const base = f || hoy(), d = new Date(base + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    let i = dias(d.toISOString().slice(0, 10), dowIni()); if (i > base) i = dias(i, -7); return i;
+  };
+  const semIso = (f) => { const d = new Date(f + 'T00:00:00Z'); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day + 3);
+    const y1 = new Date(Date.UTC(d.getUTCFullYear(), 0, 4)); return 1 + Math.round(((d - y1) / 86400000 - 3 + ((y1.getUTCDay() + 6) % 7)) / 7); };
+  const numSem = (ini) => 'S' + semIso(dias(ini, 6));
+  const pl = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+  const diasSemana = () => DIAS.slice(dowIni()).concat(DIAS.slice(0, dowIni()));
   const fmtF = (f) => { if (!f) return ''; const [y, m, d] = String(f).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
   const UN = { tonelada: 't', dia: 'día', viaje: 'viaje' };
   const ERR = {
@@ -32,7 +42,11 @@
     factura_ya_importada: 'Esa factura de combustible ya está importada.', folio_con_otro_total: 'Ya existe una factura con ese folio pero con otro total. Revísala antes de importar.',
     usa_pdf_o_xml_del_cfdi: 'Sube el PDF o el XML de la factura (CFDI) de la gasolinera.', no_es_factura_de_combustible: 'Ese PDF no parece una factura de combustible con cargas.',
     no_es_pps: 'No encontré las columnas NUM FACT y PROVEEDOR de la propuesta de pagos.', tiene_cargas: 'Esa factura ya tiene sus cargas: asígnalas por camión en lugar de repartir por km.',
-    sin_cargas: 'No encontré cargas en la factura.', cargas_repetidas: 'La factura trae folios de despacho repetidos.', saldo_invalido: 'El saldo no puede ser mayor que el total.', faltan_datos: 'Faltan datos obligatorios.'
+    sin_cargas: 'No encontré cargas en la factura.', caja_chica_sin_destino: 'Un gasto de caja chica debe ir a un camión o a una obra.',
+    diesel_sin_autorizar: 'Esa factura de diésel todavía no está autorizada. Autorízala primero (se autorizan los lunes).', es_caja_chica: 'Ese gasto se pagó con caja chica; no entra al PPS.',
+    ya_programado: 'Esa factura ya está programada; primero quítala de la propuesta.', decision_invalida: 'Decisión no válida.', m3_invalido: 'Los m³ no son válidos.',
+    sin_viajes_en_archivo: 'El archivo no trae viajes válidos.', rango_muy_largo: 'El Excel abarca más de dos meses; súbelo por semanas o por mes.', falta_texto: 'Pega el mensaje del pedido.',
+    sin_columna_toneladas: 'No encontré la columna de toneladas.', dia_invalido: 'Día no válido.', monto_fuera_de_rango: 'Ese monto está fuera de rango.', cargas_repetidas: 'La factura trae folios de despacho repetidos.', saldo_invalido: 'El saldo no puede ser mayor que el total.', faltan_datos: 'Faltan datos obligatorios.'
   };
   const errMsg = (e) => ERR[e && e.error] || (e && e.ayuda) || 'No se pudo completar (' + esc((e && e.error) || 'error') + ').';
   // MISMA regla que el servidor (docs.js waNumero; la SIT compara las dos): 10 dígitos = México (+52); otro país, con +lada.
@@ -68,8 +82,8 @@
   const canDel = () => canEdit() && rol() !== 'administrador'; // el administrador agrega y modifica, no borra
   async function loadCat(force) {
     if (!force && S.cat.trucks) return;
-    const [trucks, drivers, clients, obras, tarifas] = await Promise.all(['trucks', 'drivers', 'clients', 'obras', 'tarifas'].map((c) => api(c)));
-    Object.assign(S.cat, { trucks, drivers, clients, obras, tarifas });
+    const [trucks, drivers, clients, obras, tarifas, plantas] = await Promise.all(['trucks', 'drivers', 'clients', 'obras', 'tarifas', 'plantas'].map((c) => api(c)));
+    Object.assign(S.cat, { trucks, drivers, clients, obras, tarifas, plantas });
   }
   const opts = (rows, label, sel, empty) => (empty !== undefined ? `<option value="">${esc(empty)}</option>` : '') +
     rows.map((r) => `<option value="${r.id}"${String(sel) === String(r.id) ? ' selected' : ''}>${esc(label(r))}</option>`).join('');
@@ -134,7 +148,7 @@
   const VIEWS = [
     ['grp', 'Semana'], ['tablero', 'Tablero'], ['pedidos', 'Pedidos'], ['viajes', 'Viajes'],
     ['grp', 'Cobro'], ['estimaciones', 'Estimaciones'], ['facturas', 'Facturas'],
-    ['grp', 'Costos'], ['gastos', 'Gastos y diésel'], ['nomina', 'Nómina'], ['taller', 'Taller'],
+    ['grp', 'Costos'], ['pps', 'Decisión del jueves'], ['gastos', 'Gastos y diésel'], ['caja', 'Caja chica'], ['nomina', 'Nómina'], ['taller', 'Taller'],
     ['grp', 'Ajustes'], ['personal', 'Choferes y nómina'], ['catalogos', 'Catálogos'], ['usuarios', 'Usuarios'], ['cuenta', 'Mi cuenta'], ['guia', 'Guía de usuario']
   ];
   function shell() {
@@ -447,9 +461,18 @@
       t.pagos_semana.map((g) => `- ${g.proveedor}${g.folio ? ' ' + g.folio : ''}: ${pesos(g.monto_propuesto)}`).join('\n');
     main().innerHTML = `<h1>Tablero</h1><p class="sub">Salud de la operación de NeoHaul · hoy ${fmtF(hoy())}</p>
       ${s ? saludHtml(s) : '<div class="note">No se pudo calcular la salud de la operación.</div>'}
-      <h2 style="margin-top:26px">La semana ${tip('semana')}</h2><p class="sub">Semana del ${fmtF(t.desde)} al ${fmtF(t.hasta)}</p>
+      <h2 style="margin-top:26px">La semana ${t.numero ? 'S' + t.numero : ''} ${tip('semana')}</h2><p class="sub">Semana del ${fmtF(t.desde)} al ${fmtF(t.hasta)}</p>
       <div class="row noprint" style="margin-bottom:12px"><input type="date" id="wk" value="${t.desde}" style="max-width:180px"><button class="btn small" id="prev">Semana anterior</button>
       <button class="btn small" id="next">Siguiente</button><a class="btn small wa" target="_blank" rel="noopener" href="${waLink('', resumen)}">Enviar resumen por WhatsApp</a></div>
+      ${(t.agenda || []).length ? `<div class="card"><h2 style="margin-top:0">Agenda de la semana</h2><div class="tbl"><table class="cards" data-enh="1"><thead><tr><th>Día</th><th>Qué toca</th><th>Cómo va</th><th></th></tr></thead><tbody>
+        ${t.agenda.map((a) => `<tr><td data-l="Día">${esc(a.dia)} ${fmtF(a.fecha)}</td><td data-l="Qué toca">${esc(a.tarea)}</td><td data-l="Cómo va"><span class="pill ${a.listo ? 'ok' : 'warn'}">${esc(a.detalle)}</span></td>
+          <td data-l=""><a class="btn small" href="#${a.enlace}">Ir</a></td></tr>`).join('')}</tbody></table></div></div>` : ''}
+      ${t.htr ? `<div class="card"><h2 style="margin-top:0">NeoHaul y HTR</h2><div class="grid">
+        ${k('HTR nos debe', pesos(t.htr.nos_debe), `Viajes sin estimar ${pesos(t.htr.viajes_sin_estimar.importe)} · estimado ${pesos(t.htr.estimado.subtotal)} · requisiciones ${pesos(t.htr.requisiciones.total)} · facturas ${pesos(t.htr.facturas_emitidas.total)}`)}
+        ${k('Le debemos a HTR', pesos(t.htr.le_debemos.saldo), `${pl(t.htr.le_debemos.n, 'factura', 'facturas')} de HTR en cuentas por pagar`)}
+        ${k('Neto', pesos(t.htr.neto), t.htr.neto >= 0 ? 'A favor de NeoHaul' : 'A favor de HTR')}
+        ${k('Días que NeoHaul financia el flete', t.htr.dias_financiados == null ? 'Sin dato' : t.htr.dias_financiados + ' días', t.htr.dias_financiados == null ? 'Se mide con facturas cobradas' : `del viaje al cobro, ${t.htr.facturas_medidas} facturas cobradas`)}
+      </div><div class="note">${esc(t.htr.nota)}</div></div>` : ''}
       <div class="grid">
         ${k('Viajes de la semana', pesos(t.viajes.importe), `${t.viajes.n} viajes · ${t.viajes.sin_confirmar} sin confirmar`)}
         ${k('Facturado en la semana', pesos(t.facturado.total), `${t.facturado.n} facturas emitidas`)}
@@ -482,6 +505,8 @@
     const ps = await api('pedidos');
     main().innerHTML = `<h1>Pedidos</h1><p class="sub">El ingeniero pide por WhatsApp; aquí se anota y se asignan camiones.</p>
       ${canEdit() ? `<div class="card"><h2 style="margin-top:0">Nuevo pedido</h2><form id="np" class="form">
+        <div class="wide"><label>Pega el mensaje de WhatsApp del pedido (opcional)</label><textarea id="msg" rows="2" placeholder="Para Santiago, cuatro camiones cortos para mañana"></textarea>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn small" id="leerMsg">Leer mensaje</button><span id="msgRes" class="muted" style="font-size:13px"></span></div></div>
         <div><label>Fecha</label><input type="date" name="fecha" value="${hoy()}"></div>
         <div><label>Obra</label><select name="obra_id" required>${opts(activos('obras'), (o) => o.nombre, '', 'Elige la obra')}</select></div>
         <div><label>Tarifa / ruta</label><select name="tarifa_id">${opts(activos('tarifas'), tarifaLbl, '', 'Sin tarifa')}</select></div>
@@ -491,7 +516,20 @@
         <div><button class="btn primary">Guardar pedido</button></div><div class="err wide"></div></form></div>` : ''}
       <div id="lst"></div>`;
     const f = document.getElementById('np');
-    if (f) f.onsubmit = async (e) => { e.preventDefault(); try { await api('pedidos', { method: 'POST', body: formData(f) }); R.pedidos(); } catch (er) { f.querySelector('.err').textContent = errMsg(er); } };
+    if (f) f.onsubmit = async (e) => { e.preventDefault(); try { const body = formData(f); delete body.msg; await api('pedidos', { method: 'POST', body }); R.pedidos(); } catch (er) { f.querySelector('.err').textContent = errMsg(er); } };
+    const lm = document.getElementById('leerMsg');
+    if (lm) lm.onclick = () => busy(lm, async () => {
+      const texto = document.getElementById('msg').value, out = document.getElementById('msgRes');
+      try {
+        const p = await api('pedidos/leer', { method: 'POST', body: { texto } });
+        if (p.fecha) f.fecha.value = p.fecha;
+        if (p.obra_id) f.obra_id.value = p.obra_id;
+        if (p.camiones) f.camiones.value = p.camiones;
+        if (p.tarifa_id) f.tarifa_id.value = p.tarifa_id;
+        f.notas.value = [p.tipo, p.material, '«' + texto.trim().slice(0, 300) + '»'].filter(Boolean).join(' · ');
+        out.innerHTML = (p.entendido.length ? 'Entendí: ' + esc(p.entendido.join(', ')) + '. ' : '') + (p.dudas.length ? '<b>' + esc(p.dudas.join(' ')) + '</b> ' : '') + 'Revisa y guarda.';
+      } catch (er) { out.textContent = errMsg(er); }
+    });
     document.getElementById('lst').innerHTML = ps.length ? ps.map((p) => {
       const est = { abierto: 'warn', asignado: 'ok', cerrado: '', cancelado: 'bad' }[p.estado];
       return `<div class="card"><div class="row" style="justify-content:space-between"><div><b>${esc(p.obra)}</b> · ${fmtF(p.fecha)} · ${p.camiones} camión(es)
@@ -532,11 +570,15 @@
     return `<div class="form">
       <div><label>Fecha</label><input type="date" name="fecha" value="${esc(String(v.fecha || prop.fecha || hoy()).slice(0, 10))}"></div>
       <div><label>Obra</label><select name="obra_id">${opts(activos('obras'), (o) => o.nombre, pick('obra_id'), 'Elige la obra')}</select></div>
-      <div class="wide"><label>Tarifa / ruta</label><select name="tarifa_id">${opts(activos('tarifas'), tarifaLbl, pick('tarifa_id'), 'Elige la tarifa')}</select></div>
+      <div><label>Planta de carga</label><select name="planta_id">${opts(activos('plantas'), (x) => x.nombre, pick('planta_id'), 'Sin planta')}</select></div>
+      <div class="wide"><label>Tarifa / ruta <span class="muted" id="tsug" style="font-size:12px"></span></label><select name="tarifa_id">${opts(activos('tarifas'), tarifaLbl, pick('tarifa_id'), 'Elige la tarifa')}</select></div>
       <div><label>Camión</label><select name="truck_id">${opts(tr, (t) => `${t.empresa} · ${truckLbl(t)}`, pick('truck_id'), 'Sin camión')}</select></div>
       <div><label>Chofer</label><select name="driver_id">${opts(ch, (d) => d.nombre, pick('driver_id'), 'Sin chofer')}</select></div>
       <div><label>No. de ticket / folio báscula</label><input name="ticket_no" value="${esc(v.ticket_no || prop.ticket_no || '')}"></div>
       <div><label>No. de vale</label><input name="vale_no" value="${esc(v.vale_no || prop.vale_no || '')}"></div>
+      <div><label>No. de remisión</label><input name="remision_no" value="${esc(v.remision_no || '')}"></div>
+      <div><label>Cliente final (de la boleta)</label><input name="cliente_final" value="${esc(v.cliente_final || prop.cliente || '')}"></div>
+      <div><label>m³ (de la remisión)</label><input name="m3" inputmode="decimal" value="${esc(v.m3 != null ? Number(v.m3) : '')}"></div>
       <div><label>Cantidad (t, días o viajes)</label><input name="cantidad" inputmode="decimal" value="${esc(v.cantidad != null ? Number(v.cantidad) : prop.toneladas != null ? prop.toneladas : '')}"></div>
       <div><label>Importe estimado</label><div class="kpi"><div class="v" id="imp">—</div></div></div>
       <div class="wide"><label>Notas</label><input name="notas" value="${esc(v.notas || '')}"></div></div>`;
@@ -549,7 +591,19 @@
     root.addEventListener('input', upd); root.addEventListener('change', upd); upd();
     const tk = root.querySelector('[name=truck_id]');
     tk.addEventListener('change', () => { const t = S.cat.trucks.find((x) => String(x.id) === tk.value); if (t && t.chofer_id) root.querySelector('[name=driver_id]').value = t.chofer_id; });
+    // La tarifa la deciden la planta, la obra y el material: al cambiar planta u obra se propone (si no hay empate).
+    const sug = async () => {
+      const q = `tarifas/sugerir?planta_id=${val(root, 'planta_id') || ''}&obra_id=${val(root, 'obra_id') || ''}`;
+      try {
+        const r = await api(q), ts = root.querySelector('#tsug');
+        if (r.tarifa_id) { root.querySelector('[name=tarifa_id]').value = r.tarifa_id; ts.textContent = '(propuesta por planta y obra)'; upd(); }
+        else ts.textContent = r.candidatas.length > 1 ? `(${r.candidatas.length} tarifas posibles: elige una)` : '';
+      } catch (_) {}
+    };
+    ['planta_id', 'obra_id'].forEach((n) => { const el = root.querySelector(`[name=${n}]`); if (el) el.addEventListener('change', sug); });
   }
+  const ALERTA = { remision_unidad_distinta: 'Remisión de otra unidad', toneladas_distintas: 'Toneladas distintas en boleta y remisión', fecha_distinta: 'Fecha distinta en boleta y remisión',
+    cantidad_distinta: 'Cantidad distinta al neto de la boleta', remision_sin_firma: 'Remisión sin firma', cliente_distinto: 'Cliente distinto en boleta y remisión' };
   const AVISO = { fecha_escrita_distinta: 'La fecha escrita a mano no coincide con la impresa por la báscula: se usó la impresa.', neto_no_cuadra: 'Bruto menos tara no da el neto impreso: revisa el peso.',
     tara_manual: 'La tara se capturó a mano en la báscula.', placas_distintas: 'Las placas escritas no coinciden con las impresas.', otro_transportista: 'El sello no dice Grupo NeoHaul como transportista.',
     peso_fuera_de_rango: 'El peso leído no es razonable: escríbelo.' };
@@ -591,6 +645,25 @@
       };
       m.addEventListener('click', (e) => { if (e.target.closest('[data-close]') && after) after(); });
   }
+  /** Cruza el Excel de viajes de la planta con los viajes capturados. No cambia nada: muestra diferencias. */
+  function cruceModal() {
+      const m = modal(`<h2 style="margin-top:0">Cruzar con el Excel de viajes de la planta</h2><p class="muted">El Excel que manda el gerente de plantas, con columnas <b>Fecha</b>, <b>Boleta</b> (o Ticket) y <b>Toneladas</b> (placas o unidad, opcional). La app compara boleta por boleta y no cambia nada.</p>
+        ${dropBox('archivo', '.xlsx,.csv', 'Arrastra aquí el Excel de la planta, o toca para elegirlo')}<div class="row" style="margin-top:10px"><button class="btn primary" id="go">Cruzar</button><button class="btn" data-close>Cerrar</button></div><div class="err"></div><div id="res"></div>`);
+      m.querySelector('#go').onclick = () => busy(null, async () => {
+        const f = m.querySelector('[name=archivo]').files[0]; if (!f) return;
+        const fd = new FormData(); fd.append('archivo', f);
+        try {
+          const r = await api('viajes/cruce', { method: 'POST', body: fd });
+          const DIF = { fecha: 'fecha', toneladas: 'toneladas', camion: 'camión' };
+          const tbl = (rows, cols) => rows.length ? `<div class="tbl"><table class="cards"><thead><tr>${cols.map((c) => `<th>${c[0]}</th>`).join('')}</tr></thead><tbody>${rows.map((x) => `<tr>${cols.map((c) => `<td data-l="${c[0]}">${c[1](x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">Ninguno.</p>';
+          m.querySelector('#res').innerHTML = `<div class="okmsg">Del ${fmtF(r.desde)} al ${fmtF(r.hasta)}: ${r.coinciden.length} coinciden, ${r.diferencias.length} con diferencia, ${r.solo_planta.length} solo en la planta, ${r.solo_neohaul.length} solo en NeoHaul.</div>
+            ${r.errores.length ? `<div class="note">${r.errores.length} renglones del Excel no se pudieron leer (${r.errores.slice(0, 8).map((e) => e.renglon).join(', ')}).</div>` : ''}
+            <h3>Con diferencia</h3>${tbl(r.diferencias, [['Boleta', (x) => esc(x.ticket)], ['Planta', (x) => `${fmtF(x.fecha)} · ${qty(x.toneladas)} t${x.placa ? ' · ' + esc(x.placa) : ''}`], ['NeoHaul', (x) => `${fmtF(x.viaje_fecha)} · ${qty(x.viaje_cantidad)} ${UN[x.viaje_unidad]}${x.camion ? ' · ' + esc(x.camion) : ''}`], ['Difiere en', (x) => x.diferencias.map((d) => DIF[d]).join(', ')]])}
+            <h3>Solo en el Excel de la planta (NeoHaul no lo tiene)</h3>${tbl(r.solo_planta, [['Boleta', (x) => esc(x.ticket || '—')], ['Fecha', (x) => fmtF(x.fecha)], ['Toneladas', (x) => qty(x.toneladas)], ['Placa / unidad', (x) => esc(x.placa || '')]])}
+            <h3>Solo en NeoHaul (la planta no lo trae)</h3>${tbl(r.solo_neohaul, [['Ticket', (x) => esc(x.ticket || '—')], ['Fecha', (x) => fmtF(x.fecha)], ['Cantidad', (x) => qty(x.cantidad) + ' ' + UN[x.unidad]], ['Camión', (x) => esc(x.camion || '')], ['Estado', (x) => esc(x.estado)]])}`;
+        } catch (er) { m.querySelector('.err').textContent = errMsg(er); }
+      });
+  }
   function dieselModal(after) {
       const m = modal(`<h2 style="margin-top:0">Factura de la gasolinera</h2><p class="muted">El PDF o XML del CFDI (como el de Estación de Servicio J6). Cada carga entra con su folio de despacho, fecha, hora y litros. Si la factura ya está en el PPS, se le agregan las cargas en vez de duplicarla.</p>
         ${dropBox('archivo', '.pdf,.xml,application/pdf,text/xml', 'Arrastra aquí el PDF o XML, o toca para elegirlo')}<div class="row" style="margin-top:10px"><button class="btn primary" id="go">Importar</button><button class="btn" data-close>Cerrar</button></div><div class="err"></div><div id="res"></div>`);
@@ -628,12 +701,32 @@
       ${fileId ? `<img class="ticket-img" src="api/v1/files/${fileId}" alt="Foto del ticket">` : ''}
       ${leido === 'modelo' ? `<div class="note">La app leyó el ticket${prop && prop.fecha_impresa ? ' (fecha impresa: ' + esc(prop.fecha_impresa) + ')' : ''}. Revisa cada dato contra la foto antes de confirmar.${prop && prop.toneladas == null ? ' No pude leer el peso neto: escríbelo.' : ''}</div>`
         : fileId ? '<div class="note">No pude leer el ticket automáticamente. Captura los datos viendo la foto.</div>' : ''}
-      ${prop && leido === 'modelo' ? lecturaHtml(prop, sug) : ''}${viajeForm(v, prop, sug)}<div class="row" style="margin-top:12px">${v ? '<button class="btn primary" id="g">Guardar cambios</button>' : '<button class="btn primary" id="gc">Guardar y confirmar</button><button class="btn" id="g">Guardar sin confirmar</button>'}
+      ${prop && leido === 'modelo' ? lecturaHtml(prop, sug) : ''}${viajeForm(v, prop, sug)}
+      <div class="card" style="margin-top:10px"><b>Remisión de obra</b> <span class="muted" style="font-size:13px">La foto de la remisión firmada queda en el mismo viaje.</span>
+        <div class="row" style="margin-top:6px">${v && v.remision_file_id ? `<a class="btn small" target="_blank" rel="noopener" href="api/v1/files/${v.remision_file_id}">Ver remisión</a>` : ''}
+        <label class="btn small" style="margin:0">Subir foto de la remisión<input type="file" id="remFoto" accept="image/*" capture="environment" hidden></label><span id="remRes" class="muted" style="font-size:13px"></span></div>
+        ${v && v.alertas && v.alertas.length ? v.alertas.map((a) => `<div class="note">${esc(a.texto || ALERTA[a.codigo] || a.codigo)}</div>`).join('') : ''}</div>
+      <div class="row" style="margin-top:12px">${v ? '<button class="btn primary" id="g">Guardar cambios</button>' : '<button class="btn primary" id="gc">Guardar y confirmar</button><button class="btn" id="g">Guardar sin confirmar</button>'}
       <button class="btn" data-close>Cancelar</button></div><div class="err"></div>`);
     bindImporte(m.querySelector('.box'));
+    let rem = null;
+    m.querySelector('#remFoto').onchange = async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const out = m.querySelector('#remRes'); out.textContent = 'Leyendo la remisión…';
+      const fd = new FormData(); fd.append('foto', file);
+      try {
+        rem = await api('viajes/leer-remision', { method: 'POST', body: fd });
+        const p = rem.propuesta || {};
+        if (p.folio && !val(m, 'remision_no')) m.querySelector('[name=remision_no]').value = p.folio;
+        if (p.m3 != null && !val(m, 'm3')) m.querySelector('[name=m3]').value = p.m3;
+        out.textContent = rem.leido_por === 'modelo' ? `Leída: ${[p.folio && 'remisión ' + p.folio, p.unidad && 'unidad ' + p.unidad, p.material, p.toneladas != null && p.toneladas + ' t', p.m3 != null && p.m3 + ' m³', p.viajes != null && p.viajes + ' viajes', p.firmada === 'no' && 'SIN FIRMA'].filter(Boolean).join(' · ')}. Al guardar se compara con la boleta.`
+          : 'Foto guardada. No se pudo leer: escribe el número de remisión.';
+      } catch (er) { out.textContent = errMsg(er); }
+    };
     const save = (confirmar) => busy(null, async () => {
       const body = formData(m.querySelector('.box'));
       if (fileId) body.ticket_file_id = fileId;
+      if (rem) { body.remision_file_id = rem.file_id; if (rem.propuesta) body.remision_ocr = rem.propuesta; }
       if (prop && !v) body.ocr = prop;
       body.confirmar = confirmar;
       try {
@@ -650,15 +743,17 @@
     const tot = vs.reduce((a, v) => a + Math.round(Number(v.importe) * 100), 0) / 100;
     main().innerHTML = `<h1>Viajes</h1><p class="sub">Cada viaje se captura una sola vez: foto del ticket, revisar, confirmar.</p>
       ${canEdit() ? `<div class="card row"><label class="btn primary" style="margin:0">Subir foto del ticket<input type="file" id="foto" accept="image/*" capture="environment" hidden></label>
-        <button class="btn" id="manual">Capturar sin foto</button><button class="btn" id="imp">Importar Excel de planta</button>
+        <button class="btn" id="manual">Capturar sin foto</button><button class="btn" id="imp">Importar Excel de planta</button><button class="btn" id="cruce">Cruzar con el Excel de planta</button>
         ${S.me.ticket_reader ? '' : '<span class="muted" style="font-size:13px">Lectura automática apagada: se captura a mano.</span>'}</div>` : ''}
       <div class="row noprint" style="margin-bottom:10px"><input type="date" id="wk" value="${desde}" style="max-width:170px"><span class="muted">a ${fmtF(dias(desde, 6))}</span>
         <select id="ob" style="max-width:240px">${opts(S.cat.obras, (o) => o.nombre, obra, 'Todas las obras')}</select>
         <span><b>${vs.length}</b> viajes · <b>${pesos(tot)}</b></span>${canEdit() ? '<button class="btn small" id="conf">Confirmar seleccionados</button>' : ''}</div>
-      <div class="card tbl"><table class="cards"><thead><tr><th></th><th>Fecha</th><th>Obra</th><th>Camión</th><th>Chofer</th><th>Ticket</th><th class="n">Cantidad</th><th class="n">Importe</th><th>Estado</th><th></th></tr></thead><tbody>
+      <div class="card tbl"><table class="cards"><thead><tr><th></th><th>Fecha</th><th>Obra</th><th>Camión</th><th>Chofer</th><th>Ticket / remisión</th><th class="n">Cantidad</th><th class="n">Importe</th><th>Estado</th><th></th></tr></thead><tbody>
       ${vs.map((v) => `<tr><td data-l="">${v.estado === 'capturado' && canEdit() ? `<input type="checkbox" data-sel="${v.id}" style="width:auto">` : ''}</td>
         <td data-l="Fecha">${fmtF(v.fecha)}</td><td data-l="Obra">${esc(v.obra)}</td><td data-l="Camión">${esc(v.camion || '—')}</td><td data-l="Chofer">${esc(v.chofer || '—')}</td>
-        <td data-l="Ticket">${esc(v.ticket_no || '—')}${v.ticket_file_id ? ` <a href="api/v1/files/${v.ticket_file_id}" target="_blank" rel="noopener">foto</a>` : ''}</td>
+        <td data-l="Ticket">${esc(v.ticket_no || '—')}${v.ticket_file_id ? ` <a href="api/v1/files/${v.ticket_file_id}" target="_blank" rel="noopener">foto</a>` : ''}
+          <div class="muted">${v.remision_no ? 'Rem. ' + esc(v.remision_no) : (v.remision_file_id ? 'Remisión' : 'Sin remisión')}${v.remision_file_id ? ` <a href="api/v1/files/${v.remision_file_id}" target="_blank" rel="noopener">foto</a>` : ''}${v.planta ? ' · ' + esc(v.planta) : ''}</div>
+          ${(v.alertas || []).map((a) => `<div><span class="pill warn">${esc(ALERTA[a.codigo] || a.codigo)}</span></div>`).join('')}</td>
         <td class="n" data-l="Cantidad">${qty(v.cantidad)} ${UN[v.unidad]}</td><td class="n" data-l="Importe">${pesos(v.importe)}</td>
         <td data-l="Estado"><span class="pill ${v.estado === 'confirmado' ? 'ok' : 'warn'}">${v.estado}</span>${v.estimacion_id ? ' <span class="pill acc">en estimación</span>' : ''}</td>
         <td data-l="">${canEdit() && !v.estimacion_id ? `<button class="btn small" data-ed="${v.id}">Editar</button>${canDel() ? ` <button class="btn small danger" data-del="${v.id}">Borrar</button>` : ''}` : ''}</td></tr>`).join('')
@@ -669,6 +764,7 @@
     document.getElementById('manual').onclick = () => abrirViaje(null, null, null, null);
     document.getElementById('foto').onchange = (e) => leerTicket(e.target.files[0]);
     document.getElementById('imp').onclick = () => importarModal(() => R.viajes());
+    document.getElementById('cruce').onclick = () => cruceModal();
     document.getElementById('conf').onclick = async () => {
       const ids = [...main().querySelectorAll('[data-sel]:checked')].map((c) => c.dataset.sel); if (!ids.length) return;
       await api('viajes/confirmar', { method: 'POST', body: { ids } }); R.viajes();
@@ -810,7 +906,7 @@
       <div class="card row noprint">${canEdit() ? '<button class="btn primary" id="gdiesel">Subir factura de diésel (PDF o XML)</button><button class="btn" id="gpps">Cargar PPS (Excel)</button>' : ''}<a class="btn" href="api/v1/gastos/pps.xlsx?semana=${lunes()}">Descargar PPS de esta semana</a></div>
       ${canEdit() ? `<details class="card"><summary><b>Nuevo gasto</b></summary><form id="ng" class="form" style="margin-top:10px">
         <div><label>Fecha</label><input type="date" name="fecha" value="${hoy()}"></div><div><label>Proveedor</label><input name="proveedor" required></div>
-        <div><label>Folio</label><input name="folio"></div><div><label>Categoría</label><select name="categoria">${['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'otros'].map((c) => `<option>${c}</option>`).join('')}</select></div>
+        <div><label>Folio</label><input name="folio"></div><div><label>Categoría</label><select name="categoria">${['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'maniobras', 'talachas', 'nomina', 'otros'].map((c) => `<option>${c}</option>`).join('')}</select></div>
         <div><label>Total</label><input name="total" inputmode="decimal" required></div><div><label>Saldo (si ya se abonó)</label><input name="saldo" inputmode="decimal" placeholder="igual al total"></div>
         <div><label>Camión</label><select name="truck_id">${opts(tr, truckLbl, '', 'General / repartir después')}</select></div>
         <div><label>Obra</label><select name="obra_id">${opts(activos('obras'), (o) => o.nombre, '', 'Sin obra')}</select></div>
@@ -821,11 +917,13 @@
       ${gs.map((g) => `<tr><td data-l="Fecha">${fmtF(g.fecha)}</td><td data-l="Proveedor">${esc(g.proveedor)}<div class="muted">${esc(g.folio || '')} ${esc(g.concepto || '')}</div></td><td data-l="Categoría">${esc(g.categoria)}</td>
         <td data-l="A qué va">${g.cargas ? (g.cargas_sin_camion ? `<span class="pill warn">${g.cargas_sin_camion} de ${g.cargas} cargas sin camión</span>` : `<span class="pill ok">${g.cargas} cargas asignadas</span>`) : g.camion ? esc(g.camion) : g.reparto.length ? `Repartido en ${g.reparto.length} camiones` : g.obra ? esc(g.obra) : '<span class="pill warn">General</span>'}${g.cc && g.cc !== 'GENERAL' ? `<div class="muted">CC ${esc(g.cc)}</div>` : ''}</td>
         <td class="n" data-l="Total">${pesos(g.total)}</td><td class="n" data-l="Saldo">${pesos(g.saldo)}</td>
-        <td data-l="Estado"><span class="pill ${{ pendiente: 'warn', programado: 'acc', pagado: 'ok' }[g.estado]}">${g.estado}</span>${g.estado === 'programado' ? `<div class="muted">${pesos(g.monto_propuesto)} sem. ${fmtF(g.semana_pago)}</div>` : ''}</td>
+        <td data-l="Estado"><span class="pill ${{ pendiente: 'warn', programado: 'acc', pagado: 'ok' }[g.estado]}">${g.estado}</span>${g.pago === 'caja_chica' ? ' <span class="pill">caja chica</span>' : ''}${g.estado === 'programado' ? `<div class="muted">${pesos(g.monto_propuesto)} sem. ${fmtF(g.semana_pago)}</div>` : ''}
+          ${g.categoria === 'diesel' && g.origen === 'cfdi' && g.estado !== 'pagado' ? (g.autorizado_at ? '<div><span class="pill ok">autorizada</span></div>' : '<div><span class="pill warn">sin autorizar</span></div>') : ''}</td>
         <td data-l=""><div class="row">${g.file_id ? `<a class="btn small" href="api/v1/files/${g.file_id}" target="_blank" rel="noopener">Factura</a>` : ''}
           ${g.cargas ? `<button class="btn small${g.cargas_sin_camion ? ' primary' : ''}" data-car="${g.id}">Cargas por camión</button>` : canEdit() && !g.truck_id ? `<button class="btn small" data-rep="${g.id}">Repartir por km</button>` : ''}
-          ${canEdit() && g.estado === 'pendiente' ? `<button class="btn small" data-prog="${g.id}">Programar pago</button>` : ''}
-          ${canEdit() && g.estado === 'programado' ? `<button class="btn small primary" data-pag="${g.id}">Pagado</button>` : ''}</div></td></tr>`).join('')
+          ${canAdmin() && g.categoria === 'diesel' && g.origen === 'cfdi' && !g.autorizado_at && g.estado !== 'pagado' ? `<button class="btn small primary" data-aut="${g.id}">Autorizar</button>` : ''}
+          ${canAdmin() && g.estado === 'pendiente' && g.pago !== 'caja_chica' ? `<button class="btn small" data-prog="${g.id}">Programar pago</button>` : ''}
+          ${canAdmin() && g.estado === 'programado' ? `<button class="btn small primary" data-pag="${g.id}">Pagado</button>` : ''}</div></td></tr>`).join('')
       || '<tr><td colspan="8" class="muted">Sin gastos.</td></tr>'}</tbody></table></div>`;
     document.getElementById('fe').onchange = (e) => { S.gEstado = e.target.value; R.gastos(); };
     const f = document.getElementById('ng');
@@ -843,6 +941,7 @@
     if (gp) gp.onclick = () => ppsModal(() => R.gastos());
     main().onclick = async (e) => {
       const car = e.target.closest('[data-car]'); if (car) return abrirCargas(Number(car.dataset.car));
+      const aut = e.target.closest('[data-aut]'); if (aut) { try { await api(`gastos/${aut.dataset.aut}/autorizar`, { method: 'POST', body: {} }); R.gastos(); } catch (er) { alert(errMsg(er)); } return; }
       const b = e.target.closest('[data-rep],[data-prog],[data-pag]'); if (!b) return;
       const g = gs.find((x) => String(x.id) === (b.dataset.rep || b.dataset.prog || b.dataset.pag));
       if (b.dataset.rep) {
@@ -870,21 +969,125 @@
     };
   };
 
+  /* ── decisión del jueves (el PPS dentro de la app) ── */
+  R.pps = async function () {
+    const sem = S.pSemana || lunes();
+    const d = await api('pps/decision?semana=' + sem);
+    const fil = S.pFiltro || 'todas';
+    const filas = d.filas.filter((g) => fil === 'todas' || (fil === 'propuesta' && g.decision !== 'no') || (fil === 'antiguas' && g.dias > 90) || (fil === 'sin_autorizar' && g.sin_autorizar));
+    const k = (l, v, n, cls) => `<div class="card kpi"><div class="l">${l}</div><div class="v"${cls ? ` style="color:var(--${cls})"` : ''}>${v}</div>${n ? `<div class="n">${n}</div>` : ''}</div>`;
+    const DEC = { si: ['ok', 'Sí'], parcial: ['acc', 'Parcial'], no: ['', 'No'] };
+    main().innerHTML = `<h1>Decisión del jueves · ${numSem(d.semana)}</h1><p class="sub">Semana del ${fmtF(d.semana)} al ${fmtF(d.hasta)}. Captura el saldo en banco y marca cada factura: <b>Sí</b> se paga completa, <b>Parcial</b> se abona, <b>No</b> se pospone. Los pagos salen el viernes.</p>
+      <div class="row noprint" style="margin-bottom:12px"><input type="date" id="wk" value="${d.semana}" style="max-width:180px"><button class="btn small" id="prev">Semana anterior</button><button class="btn small" id="next">Siguiente</button>
+        <a class="btn small" href="api/v1/gastos/pps.xlsx?semana=${d.semana}">Descargar PPS en Excel</a>${canEdit() ? '<button class="btn small" id="cargar">Cargar PPS (Excel)</button>' : ''}</div>
+      ${canAdmin() ? `<div class="card"><form id="disp" class="form"><div><label>Saldo disponible en banco</label><input name="disponible" inputmode="decimal" value="${d.disponible == null ? '' : d.disponible}" placeholder="0.00"></div>
+        <div class="wide"><label>Nota</label><input name="nota" value="${esc(d.nota || '')}" placeholder="cuentas que suman el disponible"></div><div><button class="btn primary">Guardar saldo</button></div><div class="err wide"></div></form></div>` : ''}
+      <div class="grid">
+        ${k('Disponible en banco', d.disponible == null ? 'Sin capturar' : pesos(d.disponible))}
+        ${k('Propuesta de pago', pesos(d.propuesta), pl(d.filas.filter((g) => g.decision !== 'no').length, 'factura', 'facturas'))}
+        ${k('Remanente', d.remanente == null ? '—' : pesos(d.remanente), d.remanente != null && d.remanente < 0 ? 'La propuesta pasa del disponible' : 'Disponible menos propuesta', d.remanente != null && d.remanente < 0 ? 'bad' : '')}
+        ${k('Saldo total por pagar', pesos(d.saldo_total), pl(d.filas.length, 'factura pendiente', 'facturas pendientes'))}
+        ${k('Facturas de más de 90 días', pesos(d.antiguas.saldo), `${pl(d.antiguas.n, 'factura', 'facturas')}: depurar o confirmar con el proveedor`)}
+        ${k('Diésel sin autorizar', String(d.diesel_sin_autorizar), 'Se autorizan los lunes')}
+      </div>
+      <div class="row noprint" style="margin:12px 0"><select id="fil" style="max-width:260px">${[['todas', 'Todas las pendientes'], ['propuesta', 'Solo la propuesta'], ['antiguas', 'Más de 90 días'], ['sin_autorizar', 'Diésel sin autorizar']].map(([v, l]) => `<option value="${v}"${v === fil ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="card tbl"><table class="cards"><thead><tr><th>Fecha</th><th>Proveedor</th><th>Concepto</th><th class="n">Días</th><th class="n">Saldo</th><th>Decisión</th><th class="n">Monto</th><th></th></tr></thead><tbody>
+      ${filas.map((g) => `<tr><td data-l="Fecha">${fmtF(g.fecha)}</td><td data-l="Proveedor">${esc(g.proveedor)}<div class="muted">${esc(g.folio || '')} ${g.camion ? '· ' + esc(g.camion) : g.obra ? '· ' + esc(g.obra) : ''}</div></td>
+        <td data-l="Concepto">${esc(g.concepto || '')}${g.explicacion ? `<div class="muted">${esc(g.explicacion)}</div>` : ''}${g.sin_autorizar ? '<div><span class="pill warn">diésel sin autorizar</span></div>' : ''}${g.otra_semana ? `<div class="muted">programada otra semana (${fmtF(g.semana_pago)})</div>` : ''}</td>
+        <td class="n" data-l="Días">${g.dias > 90 ? `<span class="pill bad">${g.dias}</span>` : g.dias}</td><td class="n" data-l="Saldo">${pesos(g.saldo)}</td>
+        <td data-l="Decisión"><span class="pill ${DEC[g.decision][0]}">${DEC[g.decision][1]}</span></td><td class="n" data-l="Monto">${g.monto ? pesos(g.monto) : '—'}</td>
+        <td data-l="">${canAdmin() ? `<div class="row">${g.sin_autorizar ? `<button class="btn small primary" data-aut="${g.id}">Autorizar</button>` : `<button class="btn small" data-dec="si" data-id="${g.id}">Sí</button><button class="btn small" data-dec="parcial" data-id="${g.id}">Parcial</button>`}<button class="btn small" data-dec="no" data-id="${g.id}">No</button>
+          ${canEdit() ? `<button class="btn small" data-con="${g.id}">Concepto</button>` : ''}</div>` : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">Nada pendiente con este filtro.</td></tr>'}</tbody></table></div>`;
+    document.getElementById('wk').onchange = (e) => { S.pSemana = lunes(e.target.value); R.pps(); };
+    document.getElementById('prev').onclick = () => { S.pSemana = dias(d.semana, -7); R.pps(); };
+    document.getElementById('next').onclick = () => { S.pSemana = dias(d.semana, 7); R.pps(); };
+    document.getElementById('fil').onchange = (e) => { S.pFiltro = e.target.value; R.pps(); };
+    const cg = document.getElementById('cargar'); if (cg) cg.onclick = () => ppsModal(() => R.pps());
+    const fd = document.getElementById('disp');
+    if (fd) fd.onsubmit = async (e) => { e.preventDefault(); try { await api('pps/disponible', { method: 'PUT', body: { semana: d.semana, ...formData(fd) } }); R.pps(); } catch (er) { fd.querySelector('.err').textContent = errMsg(er); } };
+    main().onclick = async (e) => {
+      const b = e.target.closest('[data-dec],[data-aut],[data-con]'); if (!b) return;
+      const g = d.filas.find((x) => String(x.id) === (b.dataset.id || b.dataset.aut || b.dataset.con));
+      try {
+        if (b.dataset.aut) { await api(`gastos/${g.id}/autorizar`, { method: 'POST', body: {} }); return R.pps(); }
+        if (b.dataset.con) { const c = prompt(`Concepto de ${g.proveedor} ${g.folio || ''}`, g.concepto || ''); if (c == null) return; await api('gastos/' + g.id, { method: 'PATCH', body: { concepto: c } }); return R.pps(); }
+        let monto;
+        if (b.dataset.dec === 'parcial') { monto = prompt(`Abono a ${g.proveedor} (saldo ${pesos(g.saldo)})`, g.monto || ''); if (monto == null) return; }
+        await api('pps/decision', { method: 'POST', body: { semana: d.semana, gasto_id: g.id, decision: b.dataset.dec, monto } });
+        R.pps();
+      } catch (er) { alert(errMsg(er)); }
+    };
+  };
+
+  /* ── caja chica ── */
+  R.caja = async function () {
+    const c = await api('caja-chica');
+    const tr = activos('trucks');
+    main().innerHTML = `<h1>Caja chica</h1><p class="sub">Casetas, maniobras, talachas, reparación de llantas y refaccionarias de contado. Cada gasto va a un camión o a una obra y no entra al PPS.</p>
+      <div class="grid"><div class="card kpi"><div class="l">Saldo del fondo</div><div class="v"${c.saldo < 0 ? ' style="color:var(--bad)"' : ''}>${pesos(c.saldo)}</div><div class="n">Repuesto ${pesos(c.repuesto)} · gastado ${pesos(c.gastado)}</div></div>
+        ${Object.entries(c.por_categoria).map(([k, v]) => `<div class="card kpi"><div class="l">${esc(k)} (30 días)</div><div class="v">${pesos(v)}</div></div>`).join('')}</div>
+      ${canEdit() ? `<div class="card"><h2 style="margin-top:0">Gasto de caja chica</h2><form id="gc" class="form">
+        <div><label>Fecha</label><input type="date" name="fecha" value="${hoy()}"></div>
+        <div><label>Categoría</label><select name="categoria">${['casetas', 'maniobras', 'talachas', 'llantas', 'refacciones', 'otros'].map((x) => `<option>${x}</option>`).join('')}</select></div>
+        <div><label>Lugar o proveedor</label><input name="proveedor" placeholder="Caseta Allende, refaccionaria…" required></div>
+        <div><label>Total</label><input name="total" inputmode="decimal" required></div>
+        <div><label>Camión</label><select name="truck_id">${opts(tr, truckLbl, '', 'Sin camión')}</select></div>
+        <div><label>Obra</label><select name="obra_id">${opts(activos('obras'), (o) => o.nombre, '', 'Sin obra')}</select></div>
+        <div class="wide"><label>Concepto</label><input name="concepto"></div>
+        <div class="wide">${dropBox('archivo', 'image/*,application/pdf', 'Foto del recibo (opcional): arrástrala aquí o toca para elegirla')}</div>
+        <div><button class="btn primary">Guardar gasto</button></div><div class="err wide"></div></form></div>
+        <details class="card"><summary><b>Reponer el fondo</b></summary><form id="rp" class="form" style="margin-top:10px"><div><label>Fecha</label><input type="date" name="fecha" value="${hoy()}"></div>
+          <div><label>Monto</label><input name="monto" inputmode="decimal" required></div><div class="wide"><label>Nota</label><input name="nota" placeholder="cheque o transferencia"></div>
+          <div><button class="btn primary">Reponer</button></div><div class="err wide"></div></form></details>` : ''}
+      <div class="card tbl"><table class="cards"><thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Camión / obra</th><th class="n">Monto</th></tr></thead><tbody>
+      ${c.movimientos.map((x) => `<tr><td data-l="Fecha">${fmtF(x.fecha)}</td><td data-l="Tipo">${x.tipo === 'reposicion' ? '<span class="pill ok">reposición</span>' : esc(x.categoria)}</td>
+        <td data-l="Concepto">${esc(x.concepto || '')}${x.file_id ? ` <a href="api/v1/files/${x.file_id}" target="_blank" rel="noopener">recibo</a>` : ''}</td><td data-l="Camión / obra">${esc(x.camion || x.obra || '')}</td>
+        <td class="n" data-l="Monto">${pesos(x.monto)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin movimientos en los últimos 30 días.</td></tr>'}</tbody></table></div>`;
+    const gc = document.getElementById('gc');
+    if (gc) gc.onsubmit = (e) => { e.preventDefault(); busy(gc.querySelector('button'), async () => {
+      try {
+        const body = formData(gc); delete body.archivo; body.pago = 'caja_chica';
+        if (!body.truck_id && !body.obra_id) { gc.querySelector('.err').textContent = errMsg({ error: 'caja_chica_sin_destino' }); return; }
+        const file = gc.querySelector('[name=archivo]').files[0];
+        if (file) { const fd = new FormData(); fd.append('archivo', file); fd.append('kind', 'recibo'); body.file_id = (await api('archivos', { method: 'POST', body: fd })).file_id; }
+        await api('gastos', { method: 'POST', body }); R.caja();
+      } catch (er) { gc.querySelector('.err').textContent = errMsg(er); }
+    }); };
+    const rp = document.getElementById('rp');
+    if (rp) rp.onsubmit = async (e) => { e.preventDefault(); try { await api('caja-chica', { method: 'POST', body: formData(rp) }); R.caja(); } catch (er) { rp.querySelector('.err').textContent = errMsg(er); } };
+  };
+
   /* ── nómina ── */
   R.nomina = async function () {
     const n = await api('nomina?semana=' + (S.nSemana || lunes()));
-    main().innerHTML = `<h1>Nómina</h1><p class="sub">Semana del ${fmtF(n.semana)} al ${fmtF(n.hasta)}. La comisión sale de los viajes confirmados de cada chofer.</p>
-      <div class="note">Comisión normal ${n.config.comision_pct}% (rango ${n.config.comision_min}% a ${n.config.comision_max}%)${n.config.bono_puntualidad ? ` · bono de puntualidad ${pesos(n.config.bono_puntualidad)} si no falta` : ''}${n.config.descontar_faltas ? ` · cada falta descuenta el salario / ${n.config.dias_base}` : ''}. Se cambia en Ajustes &gt; <a href="#personal">Choferes y nómina</a>.</div>
+    const nc = await api('nomina/componentes?semana=' + n.semana);
+    main().innerHTML = `<h1>Nómina · ${numSem(n.semana)}</h1><p class="sub">Semana del ${fmtF(n.semana)} al ${fmtF(n.hasta)}; se cierra el último día. La comisión sale de los viajes confirmados de cada chofer y los días con viaje ya vienen marcados como asistencia.</p>
+      <div class="card"><h2 style="margin-top:0">Facturas de la nómina de la semana</h2><p class="muted" style="font-size:13px;margin:0 0 8px">La nómina se paga con facturas de empresas de servicios. Anota cada componente y, si ya llegó, liga su factura del PPS.</p>
+        <div class="tbl"><table class="cards"><thead><tr><th>Empresa que factura</th><th>Concepto</th><th>Periodicidad</th><th>Factura en el PPS</th><th class="n">Monto</th><th></th></tr></thead><tbody>
+        ${nc.filas.map((c) => `<tr><td data-l="Empresa">${esc(c.empresa)}</td><td data-l="Concepto">${esc(c.concepto || '')}</td><td data-l="Periodicidad">${esc(c.periodicidad)}</td>
+          <td data-l="Factura">${c.gasto_id ? esc((c.gasto_proveedor || '') + ' ' + (c.gasto_folio || '')) + ` <span class="pill ${c.gasto_estado === 'pagado' ? 'ok' : 'warn'}">${esc(c.gasto_estado || '')}</span>` : '—'}</td>
+          <td class="n" data-l="Monto">${pesos(c.monto)}</td><td>${canDel() ? `<button class="btn small danger" data-delc="${c.id}">Quitar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Sin componentes esta semana.</td></tr>'}
+        <tr><td colspan="4" class="right"><b>Total de la semana</b></td><td class="n"><b>${pesos(nc.total)}</b></td><td></td></tr></tbody></table></div>
+        ${canEdit() ? `<form id="ncf" class="form" style="margin-top:10px"><div><label>Empresa que factura</label><input name="empresa" list="empresasNom" required></div>
+          <datalist id="empresasNom">${[...new Set(nc.anteriores.map((a) => a.empresa))].map((e) => `<option value="${esc(e)}">`).join('')}</datalist>
+          <div><label>Concepto</label><input name="concepto" placeholder="nómina registrada, gerencia, complemento…"></div>
+          <div><label>Periodicidad</label><select name="periodicidad"><option>semanal</option><option>catorcenal</option><option>directa</option></select></div>
+          <div><label>Monto</label><input name="monto" inputmode="decimal" required></div>
+          <div class="wide"><label>Factura en el PPS (opcional)</label><select name="gasto_id">${opts(nc.facturas, (g) => `${g.proveedor} ${g.folio || ''} · ${pesos(g.saldo)}`, '', 'Sin ligar')}</select></div>
+          <div class="row"><button class="btn primary">Agregar</button>${nc.anteriores.length && !nc.filas.length ? '<button type="button" class="btn" id="copiarAnt">Copiar las de la semana anterior</button>' : ''}</div><div class="err wide"></div></form>` : ''}</div>
+      <div class="note">Comisión normal ${n.config.comision_pct}% (rango ${n.config.comision_min}% a ${n.config.comision_max}%)${n.config.bono_puntualidad ? ` · premio de puntualidad ${pesos(n.config.bono_puntualidad)} sin faltas ni retardos` : ''}${n.config.bono_asistencia ? ` · premio de asistencia ${pesos(n.config.bono_asistencia)} sin faltas` : ''}${n.config.descontar_faltas ? ` · cada falta descuenta el salario / ${n.config.dias_base}` : ''}. Se cambia en Ajustes &gt; <a href="#personal">Choferes y nómina</a>.</div>
       <div class="row" style="margin-bottom:10px"><input type="date" id="wk" value="${n.semana}" style="max-width:180px">${canEdit() ? '<button class="btn" id="cerrar">Cerrar semana</button>' : ''}</div>
       ${n.filas.length ? n.filas.map((r) => `<div class="card" data-row="${r.driver_id}"><div class="row" style="justify-content:space-between"><b>${esc(r.nombre)}</b><span class="muted">${r.puesto} · ${r.viajes} viajes · base ${pesos(r.base_actual)}</span>
         ${r.cerrada ? '<span class="pill ok">cerrada</span>' : r.nuevo ? '<span class="pill warn">sin guardar</span>' : ''}</div>
-        <div class="form" style="margin-top:8px">${DIAS.map((d) => `<div><label>${d}</label><select name="d_${d}" ${r.cerrada ? 'disabled' : ''}><option value="">—</option>${Object.entries(INC).map(([k, l]) => `<option value="${k}"${(r.dias || {})[d] === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`).join('')}
+        ${r.nuevo && r.dias_de_viajes ? `<div class="muted" style="font-size:13px">${pl(r.dias_de_viajes, 'día marcado', 'días marcados')} por sus viajes: revisa retardos y faltas.</div>` : ''}
+        <div class="form" style="margin-top:8px">${diasSemana().map((d) => `<div><label>${d}</label><select name="d_${d}" ${r.cerrada ? 'disabled' : ''}><option value="">—</option>${Object.entries(INC).map(([k, l]) => `<option value="${k}"${(r.dias || {})[d] === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`).join('')}
           <div><label>Salario semanal</label><input name="salario" inputmode="decimal" value="${r.salario == null ? '' : Number(r.salario)}" ${r.cerrada ? 'disabled' : ''}></div>
           <div><label>Bonos</label><input name="bonos" inputmode="decimal" value="${Number(r.bonos || 0)}" ${r.cerrada ? 'disabled' : ''}></div>
           <div><label>Nota del bono</label><input name="bonos_nota" value="${esc(r.bonos_nota || '')}" placeholder="foráneo, transporte…" ${r.cerrada ? 'disabled' : ''}></div>
           ${r.puesto === 'chofer' ? `<div><label>Comisión %</label><select name="comision_pct" ${r.cerrada ? 'disabled' : ''}>${(() => { const o = []; for (let p = n.config.comision_min; p <= n.config.comision_max + 1e-9; p += 0.5) o.push(Math.round(p * 10) / 10); if (!o.includes(Number(r.comision_pct))) o.push(Number(r.comision_pct)); return o.sort((a, b) => a - b); })().map((p) => `<option${Number(r.comision_pct) === p ? ' selected' : ''}>${p}</option>`).join('')}</select></div>
           <div><label>Comisión</label><div class="kpi"><div class="v">${pesos(r.comision)}</div></div></div>` : ''}
           ${Number(r.bono_puntualidad) ? `<div><label>Puntualidad</label><div class="kpi"><div class="v">${pesos(r.bono_puntualidad)}</div></div></div>` : ''}
+          ${Number(r.bono_asistencia) ? `<div><label>Asistencia</label><div class="kpi"><div class="v">${pesos(r.bono_asistencia)}</div></div></div>` : ''}
           ${Number(r.descuento) ? `<div><label>Descuento por faltas</label><div class="kpi"><div class="v" style="color:var(--bad)">-${pesos(r.descuento)}</div></div></div>` : ''}
           <div><label>Total</label><div class="kpi"><div class="v">${pesos(r.total)}</div></div></div>
           ${canEdit() && !r.cerrada ? '<div><button class="btn primary" data-save>Guardar</button></div>' : ''}</div></div>`).join('')
@@ -892,7 +1095,16 @@
     document.getElementById('wk').onchange = (e) => { S.nSemana = lunes(e.target.value); R.nomina(); };
     const c = document.getElementById('cerrar');
     if (c) c.onclick = async () => { if (!confirm('¿Cerrar la semana? Ya no se podrá editar.')) return; await api('nomina/cerrar', { method: 'POST', body: { semana: n.semana } }); R.nomina(); };
+    const ncf = document.getElementById('ncf');
+    if (ncf) ncf.onsubmit = async (ev) => { ev.preventDefault(); try { await api('nomina/componentes', { method: 'POST', body: { semana: n.semana, ...formData(ncf) } }); R.nomina(); } catch (er) { ncf.querySelector('.err').textContent = errMsg(er); } };
+    const ca = document.getElementById('copiarAnt');
+    if (ca) ca.onclick = () => busy(ca, async () => {
+      try { for (const a of nc.anteriores) await api('nomina/componentes', { method: 'POST', body: { semana: n.semana, empresa: a.empresa, concepto: a.concepto, periodicidad: a.periodicidad, monto: a.monto } }); R.nomina(); }
+      catch (er) { alert(errMsg(er)); }
+    });
     main().onclick = async (e) => {
+      const dc = e.target.closest('[data-delc]');
+      if (dc) { if (!confirm('¿Quitar este componente?')) return; try { await api('nomina/componentes/' + dc.dataset.delc, { method: 'DELETE' }); R.nomina(); } catch (er) { alert(errMsg(er)); } return; }
       if (!e.target.closest('[data-save]')) return;
       const card = e.target.closest('[data-row]'); const body = { driver_id: card.dataset.row, semana: n.semana, dias: {} };
       DIAS.forEach((d) => { body.dias[d] = val(card, 'd_' + d); });
@@ -912,11 +1124,16 @@
           <div><label>Comisión normal %</label><input name="comision_pct" inputmode="decimal" value="${c.comision_pct}" ${ed ? '' : 'disabled'}></div>
           <div><label>Comisión mínima %</label><input name="comision_min" inputmode="decimal" value="${c.comision_min}" ${ed ? '' : 'disabled'}></div>
           <div><label>Comisión máxima %</label><input name="comision_max" inputmode="decimal" value="${c.comision_max}" ${ed ? '' : 'disabled'}></div>
-          <div><label>Bono de puntualidad (semana sin faltas)</label><input name="bono_puntualidad" inputmode="decimal" value="${c.bono_puntualidad}" ${ed ? '' : 'disabled'}></div>
+          <div><label>Premio de puntualidad (semana sin faltas ni retardos)</label><input name="bono_puntualidad" inputmode="decimal" value="${c.bono_puntualidad}" ${ed ? '' : 'disabled'}></div>
+          <div><label>Premio de asistencia (semana sin faltas)</label><input name="bono_asistencia" inputmode="decimal" value="${c.bono_asistencia || 0}" ${ed ? '' : 'disabled'}></div>
           <div><label><input type="checkbox" name="descontar_faltas" style="width:auto"${c.descontar_faltas ? ' checked' : ''} ${ed ? '' : 'disabled'}> Descontar cada falta del salario</label></div>
           <div><label>El salario semanal cubre</label><select name="dias_base" ${ed ? '' : 'disabled'}>${[7, 6, 5].map((d) => `<option value="${d}"${c.dias_base === d ? ' selected' : ''}>${d} días</option>`).join('')}</select></div>
           ${ed ? '<div><button class="btn primary">Guardar parámetros</button></div>' : ''}<div class="err wide"></div></form>
         <p class="muted" style="font-size:13px;margin:8px 0 0">La comisión es el porcentaje de los viajes confirmados del chofer en la semana. Cada chofer puede tener su propio porcentaje (dentro del rango). Con "descontar faltas", cada falta resta el salario semanal dividido entre los días que cubre. Los cambios valen para las semanas que no estén cerradas.</p></div>
+      <div class="card"><h2 style="margin-top:0">Semana de trabajo</h2><form id="semf" class="form"><div><label>La semana empieza el</label><select name="semana_inicio" ${ed ? '' : 'disabled'}>
+        ${['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'].map((x, i) => `<option value="${i}"${dowIni() === i ? ' selected' : ''}>${x}</option>`).join('')}</select></div>
+        ${ed ? '<div><button class="btn primary">Guardar</button></div>' : ''}<div class="err wide"></div></form>
+        <p class="muted" style="font-size:13px;margin:8px 0 0">NeoHaul: de jueves a miércoles (la nómina cierra el miércoles, el PPS se decide el jueves y se paga el viernes). Cambia la nómina, el tablero, los viajes y la propuesta de pagos.</p></div>
       <div class="row" style="justify-content:space-between;align-items:center;margin-top:18px"><h2 style="margin:0">Personal</h2>${canEdit() ? '<button class="btn primary" id="alta">+ Agregar persona</button>' : ''}</div>
       <div class="card tbl"><table class="cards"><thead><tr><th>Nombre</th><th>Puesto</th><th>Empresa</th><th>WhatsApp</th><th class="n">Salario semanal</th><th class="n">Comisión</th><th>Ingreso</th><th>Estado</th><th></th></tr></thead><tbody>
         ${gente.map((d) => `<tr><td data-l="Nombre"><b>${esc(d.nombre)}</b>${d.notas ? `<div class="muted">${esc(d.notas)}</div>` : ''}</td><td data-l="Puesto">${d.puesto === 'mecanico' ? 'Mecánico' : 'Chofer'}</td><td data-l="Empresa">${esc(d.empresa)}</td>
@@ -929,6 +1146,8 @@
       <p class="muted" style="font-size:13px">Dar de baja no borra a la persona: su historial de viajes y nóminas se queda, y sigue apareciendo en la nómina de la semana en que salió. También puedes pegar una lista de choferes en Catálogos &gt; Choferes.</p>`;
     const f = document.getElementById('cfg');
     if (f && ed) f.onsubmit = async (ev) => { ev.preventDefault(); try { await api('nomina/config', { method: 'PUT', body: formData(f) }); R.personal(); } catch (er) { f.querySelector('.err').textContent = errMsg(er); } };
+    const sf = document.getElementById('semf');
+    if (sf && ed) sf.onsubmit = async (ev) => { ev.preventDefault(); try { const r = await api('ajustes/semana', { method: 'PUT', body: { semana_inicio: Number(val(sf, 'semana_inicio')) } }); S.me.semana_inicio = r.semana_inicio; S.nSemana = S.pSemana = S.vDesde = null; R.personal(); } catch (er) { sf.querySelector('.err').textContent = errMsg(er); } };
     const editar = (d) => {
       const m = modal(`<h2 style="margin-top:0">${d ? 'Editar a ' + esc(d.nombre) : 'Agregar persona'}</h2><form class="form" id="pf">
         <div class="wide"><label>Nombre completo</label><input name="nombre" value="${esc(d ? d.nombre : '')}" required></div>
@@ -987,8 +1206,9 @@
     trucks: ['Camiones', [['empresa', 'Empresa', 'sel', ['NeoHaul', 'TTS', 'SEMAQSA', 'Externo']], ['unidad', 'Número económico (ej. 07)'], ['tipo', 'Tipo'], ['capacidad_m3', 'm³'], ['placas', 'Placas'], ['chofer_id', 'Chofer habitual', 'driver'], ['notas', 'Notas'], ['active', 'Activo', 'chk']]],
     drivers: ['Choferes y mecánicos', [['nombre', 'Nombre'], ['telefono', 'WhatsApp (10 dígitos = México; otro país con +lada)'], ['empresa', 'Empresa', 'sel', ['NeoHaul', 'TTS', 'SEMAQSA', 'Externo']], ['puesto', 'Puesto', 'sel', ['chofer', 'mecanico']], ['salario_semanal', 'Salario semanal'], ['active', 'Activo', 'chk']]],
     obras: ['Obras', [['nombre', 'Nombre'], ['clave', 'Clave'], ['client_id', 'Cliente', 'client'], ['ingeniero', 'Ingeniero'], ['ingeniero_tel', 'WhatsApp del ingeniero (10 dígitos = México)'], ['active', 'Activa', 'chk']]],
-    tarifas: ['Tarifas', [['nombre', 'Nombre'], ['material', 'Material'], ['origen', 'Origen'], ['destino', 'Destino'], ['unidad', 'Cobro por', 'sel', ['tonelada', 'dia', 'viaje']], ['precio', 'Precio'], ['por_confirmar', 'Por confirmar', 'chk'], ['nota', 'Nota'], ['active', 'Activa', 'chk']]],
-    clients: ['Clientes', [['nombre', 'Nombre'], ['rfc', 'RFC'], ['active', 'Activo', 'chk']]]
+    tarifas: ['Tarifas', [['nombre', 'Nombre'], ['material', 'Material'], ['planta_id', 'Planta de carga', 'planta'], ['obra_id', 'Solo para la obra', 'obra'], ['origen', 'Origen'], ['destino', 'Destino'], ['unidad', 'Cobro por', 'sel', ['tonelada', 'dia', 'viaje']], ['precio', 'Precio'], ['por_confirmar', 'Por confirmar', 'chk'], ['nota', 'Nota'], ['active', 'Activa', 'chk']]],
+    clients: ['Clientes', [['nombre', 'Nombre'], ['rfc', 'RFC'], ['active', 'Activo', 'chk']]],
+    plantas: ['Plantas', [['nombre', 'Nombre'], ['clave', 'Clave'], ['active', 'Activa', 'chk']]]
   };
   function field([k, l, t, o], r) {
     const v = r ? r[k] : (t === 'chk' ? true : '');
@@ -996,6 +1216,8 @@
     if (t === 'sel') return `<div><label>${l}</label><select name="${k}">${o.map((x) => `<option${String(v) === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div>`;
     if (t === 'driver') return `<div><label>${l}</label><select name="${k}">${opts(S.cat.drivers, (d) => d.nombre, v, 'Ninguno')}</select></div>`;
     if (t === 'client') return `<div><label>${l}</label><select name="${k}">${opts(S.cat.clients, (c) => c.nombre, v)}</select></div>`;
+    if (t === 'planta') return `<div><label>${l}</label><select name="${k}">${opts(S.cat.plantas || [], (x) => x.nombre, v, 'Cualquier planta')}</select></div>`;
+    if (t === 'obra') return `<div><label>${l}</label><select name="${k}">${opts(S.cat.obras || [], (x) => x.nombre, v, 'Cualquier obra')}</select></div>`;
     return `<div><label>${l}</label><input name="${k}" value="${esc(v == null ? '' : v)}"></div>`;
   }
   R.catalogos = async function () {
@@ -1010,7 +1232,8 @@
         <div class="row"><button class="btn primary">Guardar</button><button type="button" class="btn" id="limpiar">Nuevo</button></div><div class="err wide"></div></form></div>` : ''}
       <div class="card tbl"><table class="cards"><thead><tr>${fields.map(([, l]) => `<th>${l}</th>`).join('')}<th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr>${fields.map(([k, l, t]) => `<td data-l="${l}">${t === 'chk' ? (r[k] ? 'Sí' : 'No') : t === 'driver' ? esc((S.cat.drivers.find((d) => d.id === r[k]) || {}).nombre || '—')
-        : t === 'client' ? esc((S.cat.clients.find((c) => c.id === r[k]) || {}).nombre || '') : k === 'precio' ? pesos(r[k]) : esc(r[k] == null ? '' : r[k])}</td>`).join('')}
+        : t === 'client' ? esc((S.cat.clients.find((c) => c.id === r[k]) || {}).nombre || '') : t === 'planta' ? esc(((S.cat.plantas || []).find((c) => c.id === r[k]) || {}).nombre || '—')
+        : t === 'obra' ? esc(((S.cat.obras || []).find((c) => c.id === r[k]) || {}).nombre || '—') : k === 'precio' ? pesos(r[k]) : esc(r[k] == null ? '' : r[k])}</td>`).join('')}
         <td>${canEdit() ? `<button class="btn small" data-ed="${r.id}">Editar</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
     let editing = null;
     main().onclick = (e) => {

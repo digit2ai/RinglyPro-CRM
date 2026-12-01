@@ -40,16 +40,34 @@ Reglas:
 - Si un dato no se lee con claridad, null. Nunca adivines.
 - Sin texto fuera del JSON.`;
 
+// Escrito sobre la remisión real de obra de HTR (remisión 5200, 23-sep-2026): folio impreso, fecha, cliente, obra,
+// número económico de la unidad, material marcado, metros, toneladas, horas máquina, número de viajes, quién entrega y firma.
+const SYSTEM_REMISION = `Lees fotos de remisiones de obra de constructoras en México (por ejemplo, la remisión de HTR Infraestructura que se firma al entregar material).
+Devuelve SOLO un objeto JSON con estas llaves:
+{"folio": string|null, "fecha": string|null, "cliente": string|null, "obra": string|null, "unidad": string|null, "material": string|null,
+ "m3": string|null, "toneladas": string|null, "horas_maquina": string|null, "viajes": string|null, "entrega": string|null,
+ "firmada": "si"|"no"|null, "legible": "si"|"parcial"|"no"}
+Reglas:
+- Copia cada valor tal como aparece. No corrijas, no conviertas, no calcules.
+- "folio": el número impreso de la remisión. "unidad": el número económico de la unidad tal como está escrito (por ejemplo "006").
+- "material": el material marcado o escrito (arena, grava, mixto, tierra amarilla, escombro, despalme, sello, base, carpeta u otro).
+- "firmada": "si" si hay una firma de recibido, "no" si el espacio de firma está vacío, null si no se ve.
+- Si un dato no se lee con claridad, null. Nunca adivines.
+- Sin texto fuera del JSON.`;
+
 /** Devuelve el objeto del lector (ver SYSTEM) o null en cualquier falla. */
-async function leerTicket(jpegBuffer) {
+async function leerTicket(jpegBuffer) { return leerImagen(jpegBuffer, SYSTEM, 'Lee este ticket.'); }
+/** Lee la remisión de obra. Mismo contrato: propone, nunca calcula. */
+async function leerRemision(jpegBuffer) { return leerImagen(jpegBuffer, SYSTEM_REMISION, 'Lee esta remisión.'); }
+async function leerImagen(jpegBuffer, system, pedido) {
   if (!aiEnabled() || !jpegBuffer) return null;
   try {
     client = client || new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
     const r = await client.messages.create({
-      model: MODEL(), max_tokens: 700, temperature: 0, system: SYSTEM,
+      model: MODEL(), max_tokens: 700, temperature: 0, system,
       messages: [{ role: 'user', content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpegBuffer.toString('base64') } },
-        { type: 'text', text: 'Lee este ticket.' }
+        { type: 'text', text: pedido }
       ] }]
     });
     const text = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
@@ -58,4 +76,4 @@ async function leerTicket(jpegBuffer) {
   } catch (e) { console.warn('[neohaul] ocr:', e.message); return null; }
 }
 
-module.exports = { aiEnabled, leerTicket, MODEL };
+module.exports = { aiEnabled, leerTicket, leerRemision, MODEL };

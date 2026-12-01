@@ -60,6 +60,41 @@ async function confirmarTarifas(q, tenantId) {
     { n: 'Escombro (20 t por viaje)', u: 'viaje', p: 4500, nota: NOTA_ESCOMBRO });
 }
 
+// Documento «Flujo operativo e integración NeoHaul – HTR» (dic-2026). Se agrega UNA vez (marca en nh_activity) y solo
+// lo que falta: nada que Andrés ya haya capturado o editado se toca. Los ingenieros y sus WhatsApp se capturan en la app.
+const PLANTAS_DIC = [['Planta Santiago', 'SANTIAGO'], ['Planta Cadereyta', 'CADEREYTA']];
+const OBRAS_DIC = [['N22 Saltillo', 'N22'], ['Interserrana', 'INTERSERRANA'], ['Acueducto', 'ACUEDUCTO'], ['Structor', 'STRUCTOR'], ['Priv. Bodega Aurrera en Solidaridad', 'AURRERA']];
+// [nombre, material, origen, destino, unidad, precio, por_confirmar, nota, planta]
+const TARIFAS_DIC = [
+  ['De planta a planta', 'asfalto', 'Planta', 'Planta', 'tonelada', 150, false, null, null],
+  ['Priv. Bodega Aurrera · carpeta o fresado', 'carpeta', null, 'Priv. Bodega Aurrera', 'tonelada', 210, true, 'El documento dice $210 sin unidad: confirmar si es por tonelada, por viaje o por m³.', null],
+  ['Planta Cadereyta → bacheo Santiago', 'asfalto', 'Planta Cadereyta', 'Bacheo Santiago', 'viaje', 6500, false, 'Por viaje cargando en Cadereyta: $3,500 carpeta + $3,000 escombro (NeoHaul, dic-2026).', 'CADEREYTA']
+];
+async function ajusteDic2026(q, tenantId) {
+  const [[ya]] = await q("SELECT COUNT(*)::int AS n FROM nh_activity WHERE tenant_id=:t AND action='seed_dic2026'", { t: tenantId });
+  if (ya.n) return;
+  for (const [nombre, clave] of PLANTAS_DIC) {
+    await q('INSERT INTO nh_plantas (tenant_id,nombre,clave) SELECT :t,:n,:k WHERE NOT EXISTS (SELECT 1 FROM nh_plantas WHERE tenant_id=:t AND UPPER(clave)=:k)', { t: tenantId, n: nombre, k: clave });
+  }
+  const [[cli]] = await q('SELECT id FROM nh_clients WHERE tenant_id=:t ORDER BY id LIMIT 1', { t: tenantId });
+  if (cli) for (const [nombre, clave] of OBRAS_DIC) {
+    await q('INSERT INTO nh_obras (tenant_id,client_id,nombre,clave) SELECT :t,:c,:n,:k WHERE NOT EXISTS (SELECT 1 FROM nh_obras WHERE tenant_id=:t AND UPPER(COALESCE(clave,\'\'))=:k)',
+      { t: tenantId, c: cli.id, n: nombre, k: clave });
+  }
+  for (const [nombre, material, origen, destino, unidad, precio, pc, nota, planta] of TARIFAS_DIC) {
+    await q(`INSERT INTO nh_tarifas (tenant_id,nombre,material,origen,destino,unidad,precio,por_confirmar,nota,planta_id)
+      SELECT :t,:n,:m,:o,:d,:u,:p,:pc,:nota,(SELECT id FROM nh_plantas WHERE tenant_id=:t AND UPPER(clave)=:pl LIMIT 1)
+      WHERE NOT EXISTS (SELECT 1 FROM nh_tarifas WHERE tenant_id=:t AND nombre=:n)`,
+      { t: tenantId, n: nombre, m: material, o: origen, d: destino, u: unidad, p: precio, pc, nota, pl: planta || '' });
+  }
+  // Las tarifas que ya decían su planta en el origen quedan ligadas a ella (solo si no tienen una).
+  for (const [, clave] of PLANTAS_DIC) {
+    await q(`UPDATE nh_tarifas SET planta_id=(SELECT id FROM nh_plantas WHERE tenant_id=:t AND UPPER(clave)=:k LIMIT 1)
+      WHERE tenant_id=:t AND planta_id IS NULL AND origen ILIKE :o`, { t: tenantId, k: clave, o: '%' + clave.toLowerCase() + '%' });
+  }
+  await q("INSERT INTO nh_activity (tenant_id,action,detail) VALUES (:t,'seed_dic2026','plantas, obras y tarifas del documento de dic-2026')", { t: tenantId });
+}
+
 const CUENTAS_INICIALES = [
   ['osbaldo.neohaul@digit2ai.com', 'Osbaldo García', 'director', '$2a$12$7I/wg4d4LAuZ.4RKk1ANle0Eirn3gqGK662Mm3R3Ei9vJ8K9LYD7G'],
   ['andres.neohaul@digit2ai.com', 'Andrés Cavazos', 'capturista', '$2a$12$Q3zdnSXIjIkOh9SkFZ6bOuWn3aSxRHJnw30MTbEjrTQyccrJlxRqC'],
@@ -99,6 +134,7 @@ async function init(db) {
       }
     }
     await confirmarTarifas(q, tenantId);
+    await ajusteDic2026(q, tenantId);
     // Cuentas iniciales pedidas por el dueño (2026-11-16). Solo se crean si el correo no existe:
     // nunca se reescribe una contraseña ya cambiada. La temporal (aleatoria, 14 caracteres) se
     // entregó en persona; aquí solo vive su hash bcrypt, y must_change obliga a cambiarla al entrar.
@@ -110,4 +146,4 @@ async function init(db) {
   });
   return tenantId;
 }
-module.exports = { init, confirmarTarifas, FLOTA, OBRAS, TARIFAS, CUENTAS_INICIALES };
+module.exports = { init, confirmarTarifas, ajusteDic2026, FLOTA, OBRAS, TARIFAS, CUENTAS_INICIALES };

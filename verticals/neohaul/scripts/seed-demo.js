@@ -21,11 +21,13 @@ const SLUG = 'neohaul-demo';
 const NAME = 'NeoHaul · Demostración';
 const DEMO_EMAIL = 'demo.neohaul@digit2ai.com';
 const SEMANAS = 10;
-const TABLAS = ['nh_activity', 'nh_diesel_cargas', 'nh_gasto_reparto', 'nh_gastos', 'nh_nomina', 'nh_taller', 'nh_facturas',
+const TABLAS = ['nh_caja_chica', 'nh_pps_semana', 'nh_nomina_comp', 'nh_plantas', 'nh_activity', 'nh_diesel_cargas', 'nh_gasto_reparto', 'nh_gastos', 'nh_nomina', 'nh_taller', 'nh_facturas',
   'nh_viajes', 'nh_estimaciones', 'nh_asignaciones', 'nh_pedidos', 'nh_files', 'nh_tarifas', 'nh_obras', 'nh_clients',
   'nh_drivers', 'nh_trucks', 'nh_users'];
 
 const q = (sql, r) => db.query(sql, { replacements: r || {}, logging: false });
+const SEM = (f) => M.inicioSemana(f, 3); // la semana de NeoHaul corre de jueves a miércoles
+const DIA = (f) => ['lun', 'mar', 'mie', 'jue', 'vie', 'sab', 'dom'][(new Date(f + 'T00:00:00Z').getUTCDay() + 6) % 7];
 const one = async (sql, r) => (await q(sql, r))[0][0];
 let seed = 20261119;
 const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
@@ -59,7 +61,7 @@ async function bulk(table, cols, rows) {
   const nombre = ten ? (await one('SELECT name FROM nh_tenants WHERE id=:t', { t: ten.id })).name : NAME;
   if (ten) await q("UPDATE nh_tenants SET slug=slug||'-old-'||id WHERE id=:t", { t: ten.id });
   const viejo = ten;
-  ten = await one('INSERT INTO nh_tenants (name,slug) VALUES (:n,:s) RETURNING id', { n: nombre, s: SLUG });
+  ten = await one('INSERT INTO nh_tenants (name,slug,semana_inicio) VALUES (:n,:s,3) RETURNING id', { n: nombre, s: SLUG }); // semana de jueves a miércoles
   const T = ten.id;
   if (conservar.length) await q('UPDATE nh_users SET tenant_id=:t WHERE id IN (:ids)', { t: T, ids: conservar });
   if (viejo) await q('DELETE FROM nh_tenants WHERE id=:t', { t: viejo.id });
@@ -93,6 +95,11 @@ async function bulk(table, cols, rows) {
     ['escombro', 'Escombro (20 t por viaje)', 'Escombro', 'Obra', 'Tiro autorizado', 'viaje', 4500]]) {
     tar[k] = { id: (await one('INSERT INTO nh_tarifas (tenant_id,nombre,material,origen,destino,unidad,precio) VALUES (:t,:n,:m,:o,:d,:u,:p) RETURNING id', { t: T, n: nombre, m: material, o: origen, d: destino, u: unidad, p: precio })).id, unidad, precio };
   }
+  // Plantas de carga: la tarifa depende de la planta, la obra y el material.
+  const plSan = (await one("INSERT INTO nh_plantas (tenant_id,nombre,clave) VALUES (:t,'Planta Santiago','SANTIAGO') RETURNING id", { t: T })).id;
+  const plCad = (await one("INSERT INTO nh_plantas (tenant_id,nombre,clave) VALUES (:t,'Planta Cadereyta','CADEREYTA') RETURNING id", { t: T })).id;
+  await q("UPDATE nh_tarifas SET planta_id=:p WHERE tenant_id=:t AND origen ILIKE '%santiago%'", { t: T, p: plSan });
+  await q("UPDATE nh_tarifas SET planta_id=:p WHERE tenant_id=:t AND origen ILIKE '%cadereyta%'", { t: T, p: plCad });
   const nombres = ['Juan Pérez (demo)', 'Luis Hernández (demo)', 'Carlos Rodríguez (demo)', 'Miguel Ángel Torres (demo)', 'José Martínez (demo)', 'Raúl Garza (demo)'];
   const choferes = [];
   for (let i = 0; i < 6; i++) choferes.push((await one("INSERT INTO nh_drivers (tenant_id,nombre,telefono,empresa,puesto,salario_semanal) VALUES (:t,:n,:tel,'NeoHaul','chofer',:s) RETURNING id",
@@ -109,11 +116,11 @@ async function bulk(table, cols, rows) {
   const externos = [['TTS', 6], ['SEMAQSA', 2]].flatMap(([emp, n]) => Array.from({ length: n }, (_, i) => ({ id: null, aliado: emp + '-' + i, empresa: emp })));
 
   // Fechas: 10 semanas, lunes a sábado, hasta hoy.
-  const lunesHoy = M.lunes(hoy), ini = M.sumarDias(lunesHoy, -7 * (SEMANAS - 1));
+  const lunesHoy = SEM(hoy), ini = M.sumarDias(lunesHoy, -7 * (SEMANAS - 1));
   const dias = []; for (let d = ini; d <= hoy; d = M.sumarDias(d, 1)) { if (new Date(d + 'T00:00:00Z').getUTCDay() !== 0) dias.push(d); }
 
   // Riesgo realista: dos semanas de lluvia (casi no se trabaja) y una reparación mayor.
-  const semanaDe = (f) => Math.round((new Date(M.lunes(f)) - new Date(ini)) / (7 * 864e5)); // 0..9
+  const semanaDe = (f) => Math.round((new Date(SEM(f)) - new Date(ini)) / (7 * 864e5)); // 0..9
   const LLUVIA = [2, 7], REPARACION = 5;
   // Viajes y pedidos
   const viajes = [], pedidos = [];
@@ -218,7 +225,7 @@ async function bulk(table, cols, rows) {
     }
     // Aliados: lo que TTS / SEMAQSA cobran por sus viajes (86% del importe).
     for (const emp of ['TTS', 'SEMAQSA']) {
-      const base = M.sum(viajes.filter((v) => v.aliado === emp && M.lunes(v.fecha) === lun).map((v) => v.importe));
+      const base = M.sum(viajes.filter((v) => v.aliado === emp && SEM(v.fecha) === lun).map((v) => v.importe));
       if (!base) continue;
       const tot = M.facturaTotals(r2(base * 0.86), false).total;
       await q(`INSERT INTO nh_gastos (tenant_id,fecha,proveedor,folio,concepto,categoria,total,saldo,estado,fecha_pago,origen,empresa,cc,created_by)
@@ -254,9 +261,9 @@ async function bulk(table, cols, rows) {
     const lun = M.sumarDias(ini, w * 7), cerrada = w < SEMANAS - 1;
     for (const d of todos) {
       const sal = d === mecanico ? 4200 : [3800, 3800, 3600, 3800, 3600, 3500][choferes.indexOf(d)];
-      const base = d === mecanico ? 0 : M.sum(viajes.filter((v) => v.driver === d && M.lunes(v.fecha) === lun).map((v) => v.importe));
+      const base = d === mecanico ? 0 : M.sum(viajes.filter((v) => v.driver === d && SEM(v.fecha) === lun).map((v) => v.importe));
       const com = M.comision(base, 8), bonos = rnd() < 0.2 ? 500 : 0;
-      const dsem = {}; ['lun', 'mar', 'mie', 'jue', 'vie', 'sab'].forEach((k, i) => { const f = M.sumarDias(lun, i); if (f <= hoy) dsem[k] = rnd() < 0.04 ? 'falto' : 'asistio'; }); dsem.dom = 'descanso';
+      const dsem = {}; for (let i = 0; i < 7; i++) { const f = M.sumarDias(lun, i); if (f > hoy) continue; dsem[DIA(f)] = DIA(f) === 'dom' ? 'descanso' : rnd() < 0.04 ? 'falto' : rnd() < 0.05 ? 'retardo' : 'asistio'; }
       await q(`INSERT INTO nh_nomina (tenant_id,driver_id,semana,dias,salario,bonos,bonos_nota,comision_pct,base_comision,comision,total,cerrada)
         VALUES (:t,:d,:s,:dias,:sal,:b,:bn,8,:base,:com,:tot,:c)`, { t: T, d, s: lun, dias: JSON.stringify(dsem), sal, b: bonos, bn: bonos ? 'Puntualidad' : null,
         base, com, tot: M.sum([sal, bonos, com]), c: cerrada });
@@ -278,6 +285,28 @@ async function bulk(table, cols, rows) {
     }
   }
   await q("UPDATE nh_taller SET total = refacciones + mano_obra WHERE tenant_id=:t AND total=0", { t: T });
+
+  // Caja chica: un fondo de $15,000 repuesto cada dos semanas, y casetas, maniobras y talachas por camión.
+  for (let w = 0; w < SEMANAS; w++) {
+    const lun = M.sumarDias(ini, w * 7);
+    if (w % 2 === 0 && lun <= hoy) await q("INSERT INTO nh_caja_chica (tenant_id,fecha,monto,nota,created_by) VALUES (:t,:f,15000,'Reposición del fondo (demo)',:u)", { t: T, f: lun, u: usr.id });
+    for (const [cat, lugar, lo, hi] of [['casetas', 'Caseta Allende (demo)', 380, 760], ['maniobras', 'Maniobra en obra (demo)', 300, 900], ['talachas', 'Talachera La Huasteca (demo)', 250, 600], ['casetas', 'Caseta Cadereyta (demo)', 300, 640]]) {
+      const f = M.sumarDias(lun, entre(0, 5)); if (f > hoy) continue;
+      await q(`INSERT INTO nh_gastos (tenant_id,fecha,proveedor,concepto,categoria,total,saldo,truck_id,estado,fecha_pago,pago,origen,created_by)
+        VALUES (:t,:f,:p,:c,:cat,:tot,0,:k,'pagado',:f,'caja_chica','manual',:u)`, { t: T, f, p: lugar, c: cat === 'talachas' ? 'Reparación de llanta' : null, cat, tot: entre(lo, hi), k: pick(propios).id, u: usr.id });
+    }
+    // Nómina por componentes (empresas de servicios ficticias) y el saldo en banco del jueves.
+    if (lun <= hoy) {
+      for (const [emp, con, per, monto] of [['Servicios Laborales del Norte (demo)', 'Nómina registrada', 'semanal', entre(42000, 48000)],
+        ['Complementos Integrales (demo)', 'Complemento', 'semanal', entre(38000, 45000)], ['NeoHaul (demo)', 'Nómina directa', 'directa', entre(1500, 2500)]]) {
+        await q('INSERT INTO nh_nomina_comp (tenant_id,semana,empresa,concepto,periodicidad,monto,created_by) VALUES (:t,:s,:e,:c,:p,:m,:u)', { t: T, s: lun, e: emp, c: con, p: per, m: monto, u: usr.id });
+      }
+      if (w % 2 === 0) await q("INSERT INTO nh_nomina_comp (tenant_id,semana,empresa,concepto,periodicidad,monto,created_by) VALUES (:t,:s,'Recursos Humanos Gerencia (demo)','Gerencia','catorcenal',11835.43,:u)", { t: T, s: lun, u: usr.id });
+      if (w < SEMANAS - 1) await q('INSERT INTO nh_pps_semana (tenant_id,semana,disponible,nota,updated_by) VALUES (:t,:s,:d,:n,:u)', { t: T, s: lun, d: entre(280000, 420000), n: 'Saldo en banco (demo)', u: usr.id });
+    }
+  }
+  // Las facturas de diésel de semanas pasadas ya se autorizaron; la de esta semana espera al lunes.
+  await q("UPDATE nh_gastos SET autorizado_at=NOW(), autorizado_por=:u WHERE tenant_id=:t AND origen='cfdi' AND fecha < :d", { t: T, u: usr.id, d: SEM(hoy) });
 
   await q("INSERT INTO nh_activity (tenant_id,user_id,user_email,action,detail) VALUES (:t,:u,:e,'demo.seed','Empresa de demostración sembrada con 10 semanas de datos ficticios')", { t: T, u: usr.id, e: DEMO_EMAIL });
 

@@ -80,6 +80,27 @@ function sumarDias(fecha, n) {
   const d = new Date(fecha + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
 }
 
+/**
+ * Inicio de la semana OPERATIVA de una fecha. dow: 0 = lunes … 6 = domingo. NeoHaul usa 3 (jueves):
+ * la nómina corre de jueves a miércoles, el PPS se decide el jueves y se paga el viernes.
+ */
+function inicioSemana(fecha, dow) {
+  const l = lunes(fecha);
+  if (!l) return null;
+  const k = Number.isInteger(Number(dow)) && Number(dow) >= 0 && Number(dow) <= 6 ? Number(dow) : 0;
+  let ini = sumarDias(l, k);
+  if (ini > fecha) ini = sumarDias(ini, -7);
+  return ini;
+}
+/** Semana ISO de una fecha. */
+function semanaIso(f) {
+  const d = new Date(f + 'T00:00:00Z'); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day + 3);
+  const y1 = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
+  return 1 + Math.round(((d - y1) / 86400000 - 3 + ((y1.getUTCDay() + 6) % 7)) / 7);
+}
+/** Número de semana como lo usa NeoHaul: el de la semana ISO en que TERMINA (S48 = jueves 19 a miércoles 25 nov 2026). */
+const numeroSemana = (inicio) => semanaIso(sumarDias(inicio, 6));
+
 /** "$4,806.12" */
 function pesos(v) {
   const n = Number(v);
@@ -87,4 +108,4 @@ function pesos(v) {
   return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-module.exports = { IVA, RETENCION, toCents, fromCents, importe, facturaTotals, reparto, comision, sum, lunes, sumarDias, pesos };
+module.exports = { IVA, RETENCION, toCents, fromCents, importe, facturaTotals, reparto, comision, sum, lunes, sumarDias, pesos, inicioSemana, semanaIso, numeroSemana };

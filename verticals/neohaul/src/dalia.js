@@ -41,7 +41,7 @@ const MAN = require('./manual');
 const OBJ = (props, req) => ({ type: 'object', properties: props || {}, ...(req ? { required: req } : {}) });
 const S = { type: 'string' }, B = { type: 'boolean' }, N = { type: 'number' };
 const TOOLS = [
-  { name: 'estado_semana', description: 'El tablero de una semana (lunes a domingo): viajes e importe, sin confirmar, facturado, cobrado, por cobrar por cliente, estimado sin facturar, requisiciones sin folio, pagos propuestos de la semana, cuentas por pagar, taller por cobrar, diésel sin asignar y cuánto deja cada camión propio (ingresos, diésel, litros, costos, resultado). fecha = cualquier día de esa semana (AAAA-MM-DD); sin fecha = esta semana.', input_schema: OBJ({ fecha: S }) },
+  { name: 'estado_semana', description: 'El tablero de una semana operativa (en NeoHaul de jueves a miércoles; trae su número, por ejemplo S48), con la agenda de la semana (qué falta el lunes, miércoles, jueves y viernes) y la posición con HTR (lo que nos debe por etapa, lo que le debemos, el neto y los días que NeoHaul financia el flete): viajes e importe, sin confirmar, facturado, cobrado, por cobrar por cliente, estimado sin facturar, requisiciones sin folio, pagos propuestos de la semana, cuentas por pagar, taller por cobrar, diésel sin asignar y cuánto deja cada camión propio (ingresos, diésel, litros, costos, resultado). fecha = cualquier día de esa semana (AAAA-MM-DD); sin fecha = esta semana.', input_schema: OBJ({ fecha: S }) },
   { name: 'salud_operacion', description: 'Salud de la operación: calificación 0-100 y cómo se calculó cada parte, Monte Carlo de 13 semanas (probabilidad de ir en pérdida a 4, 8 y 13 semanas), las últimas 12 semanas (ingresos, costos, neto), el embudo del viaje al cobro (sin confirmar, sin estimar, estimado, requisición, por cobrar, cobrado), antigüedad de facturas, concentración por obra, viajes por día de la semana, uso de cada camión (viajes, días, diésel, litros por viaje), días de cobro y de pago, proveedores con más saldo y alertas.', input_schema: OBJ() },
   { name: 'buscar_viajes', description: 'Viajes con filtros: fechas, texto (ticket, vale o notas), obra, camión, chofer, material y estado (capturado o confirmado). Devuelve totales (viajes, cantidad, importe antes de IVA) y los renglones.', input_schema: OBJ({ desde: S, hasta: S, texto: S, obra: S, camion: S, chofer: S, material: S, estado: { type: 'string', enum: ['capturado', 'confirmado'] }, limite: N }) },
   { name: 'resumen_viajes', description: 'Suma los viajes de un periodo agrupados por obra, camión, chofer, tarifa, material, empresa del camión, semana o mes: viajes, cantidad e importe antes de IVA.', input_schema: OBJ({ desde: S, hasta: S, agrupar: { type: 'string', enum: ['obra', 'camion', 'chofer', 'tarifa', 'material', 'empresa', 'semana', 'mes'] } }, ['agrupar']) },
@@ -57,6 +57,8 @@ const TOOLS = [
   { name: 'cobertura_de_datos', description: 'Qué información está cargada y desde/hasta qué fecha: viajes, pedidos, estimaciones, facturas, gastos, cargas de diésel, nómina, taller y catálogos.', input_schema: OBJ() },
   { name: 'actividad', description: 'Bitácora: quién hizo qué y cuándo (capturas, importaciones, confirmaciones, cambios de tarifa). Solo para director o dueño.', input_schema: OBJ({ desde: S, texto: S }) },
   { name: 'manual_de_uso', description: 'Cómo se usa la app: en qué pantalla y qué botón se aprieta para cada función (tablero, pedidos, viaje con foto, viaje sin foto, Excel de planta, confirmar, estimaciones, facturas, gastos, PPS, diésel, nómina, taller, choferes y parámetros de nómina, catálogos, usuarios y roles, mi cuenta, guía, ordenar y filtrar), y qué rol lo hace. Úsala SIEMPRE que pregunten cómo hacer algo o dónde está algo. tema = lo que quieren hacer, en sus palabras; vacío = lista de temas.', input_schema: OBJ({ tema: S }) },
+  { name: 'decision_pps', description: 'La decisión del jueves de una semana: saldo en banco capturado, propuesta de pagos, remanente, facturas de más de 90 días, diésel sin autorizar y cada factura pendiente con su decisión (si, parcial, no), monto y antigüedad en días.', input_schema: OBJ({ semana: S }) },
+  { name: 'caja_chica', description: 'La caja chica: saldo del fondo, lo repuesto, lo gastado y los movimientos (casetas, maniobras, talachas, llantas, refaccionarias de contado) con su camión u obra, en un periodo.', input_schema: OBJ({ desde: S, hasta: S }) },
   { name: 'parametros_nomina', description: 'Reglas de la nómina de la empresa: comisión normal y su rango, bono de puntualidad, si se descuentan faltas y cuántos días cubre el salario semanal.', input_schema: OBJ() },
   { name: 'calcular', description: 'Calculadora para sumar, restar, multiplicar, dividir o sacar porcentajes con cifras que YA salieron de otras herramientas. Úsala siempre que necesites una cifra que no viene hecha. Escribe la expresión con números simples, por ejemplo (48061.2 - 31000) / 48061.2 * 100.', input_schema: OBJ({ expresion: S, que_es: { type: 'string', description: 'Qué representa el resultado.' } }, ['expresion']) }
 ];
@@ -78,6 +80,21 @@ async function ejecutar(nombre, input, ctx) {
       return r;
     }
     case 'parametros_nomina': return D.nominaCfg ? await D.nominaCfg(tenant) : { error: 'Sin parámetros.' };
+    case 'decision_pps': {
+      if (!D.decisionDe) return { error: 'Sin datos.' };
+      const sem = await D.iniSem(tenant, f(a.semana, hoy));
+      const x = await D.decisionDe(tenant, sem);
+      return { ...x, filas: x.filas.slice(0, 80).map((g) => ({ proveedor: g.proveedor, folio: g.folio, fecha: g.fecha, saldo: g.saldo, decision: g.decision, monto: g.monto, dias: g.dias, sin_autorizar: g.sin_autorizar })), mostradas: Math.min(80, x.filas.length), facturas: x.filas.length };
+    }
+    case 'caja_chica': {
+      const r = { d: f(a.desde, D.M.sumarDias(hoy, -30)), h: f(a.hasta, hoy) };
+      const [tot] = await sel(`SELECT (SELECT COALESCE(SUM(monto),0) FROM nh_caja_chica WHERE tenant_id=:t) AS rep, (SELECT COALESCE(SUM(total),0) FROM nh_gastos WHERE tenant_id=:t AND pago='caja_chica') AS gas`, {});
+      const rows = await sel(`SELECT g.fecha, g.categoria, COALESCE(g.concepto,g.proveedor) AS concepto, g.total, k.unidad AS camion, o.nombre AS obra FROM nh_gastos g
+        LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id
+        WHERE g.tenant_id=:t AND g.pago='caja_chica' AND g.fecha BETWEEN :d AND :h ORDER BY g.fecha DESC LIMIT 100`, r);
+      return { periodo: r, saldo_fondo: m(Math.round(Number(tot.rep) * 100) - Math.round(Number(tot.gas) * 100)), repuesto_total: mp(tot.rep), gastado_total: mp(tot.gas),
+        gastos: rows.length, total_periodo: m(rows.reduce((s2, x) => s2 + Math.round(Number(x.total) * 100), 0)), renglones: rows.map((x) => ({ ...x, total: mp(x.total) })) };
+    }
     case 'estado_semana': {
       const t = await D.tableroDe(tenant, f(a.fecha, null));
       return {
@@ -171,7 +188,7 @@ async function ejecutar(nombre, input, ctx) {
       if (a.proveedor) { w.push('g.proveedor ILIKE :pr'); p.pr = like(a.proveedor); }
       if (a.estado) { w.push('g.estado=:es'); p.es = String(a.estado).slice(0, 20); } else w.push("g.estado<>'pagado'");
       if (a.categoria) { w.push('g.categoria=:ct'); p.ct = String(a.categoria).slice(0, 30); }
-      if (FECHA.test(String(a.semana_pago || ''))) { w.push('g.semana_pago=:sp'); p.sp = D.M.lunes(a.semana_pago); }
+      if (FECHA.test(String(a.semana_pago || ''))) { w.push('g.semana_pago=:sp'); p.sp = D.iniSem ? await D.iniSem(tenant, a.semana_pago) : D.M.lunes(a.semana_pago); }
       const base = `FROM nh_gastos g LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id WHERE g.tenant_id=:t AND ${w.join(' AND ')}`;
       const [tot] = await sel(`SELECT COUNT(*)::int AS n, COALESCE(SUM(g.total),0) AS tot, COALESCE(SUM(g.saldo),0) AS sal, COALESCE(SUM(g.monto_propuesto),0) AS prop ${base}`, p);
       const rows = await sel(`SELECT g.proveedor, g.folio, g.fecha, g.categoria, g.total, g.saldo, g.estado, g.semana_pago, g.monto_propuesto, g.cc, g.desc_cc, g.explicacion, k.unidad AS camion, o.nombre AS obra ${base} ORDER BY g.saldo DESC LIMIT 100`, p);
@@ -187,8 +204,8 @@ async function ejecutar(nombre, input, ctx) {
       return { periodo: r, total_con_iva: m(tot), litros: num(rows.reduce((s, x) => s + Number(x.litros), 0)), por_camion: rows.map((x) => ({ camion: x.camion, cargas: x.cargas, litros: num(x.litros), total: mp(x.total) })) };
     }
     case 'nomina': {
-      const semana = D.M.lunes(f(a.semana, hoy));
-      const rows = await sel(`SELECT d.nombre, d.puesto, d.empresa, n.dias, n.salario, n.bonos, n.comision_pct, n.base_comision, n.comision, n.total, n.cerrada
+      const semana = D.iniSem ? await D.iniSem(tenant, f(a.semana, hoy)) : D.M.lunes(f(a.semana, hoy));
+      const rows = await sel(`SELECT d.nombre, d.puesto, d.empresa, n.dias, n.salario, n.bonos, n.comision_pct, n.base_comision, n.comision, n.bono_puntualidad, n.bono_asistencia, n.descuento, n.total, n.cerrada
         FROM nh_nomina n JOIN nh_drivers d ON d.id=n.driver_id AND d.tenant_id=n.tenant_id WHERE n.tenant_id=:t AND n.semana=:s ORDER BY d.nombre`, { s: semana });
       return { semana, hasta: D.M.sumarDias(semana, 6), personas: rows.length, total: m(rows.reduce((s, x) => s + Math.round(Number(x.total) * 100), 0)), renglones: rows.map((x) => ({ ...x, salario: mp(x.salario), bonos: mp(x.bonos), base_comision: mp(x.base_comision), comision: mp(x.comision), total: mp(x.total) })), nota: rows.length ? null : 'No hay nómina capturada para esa semana.' };
     }

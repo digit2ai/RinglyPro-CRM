@@ -285,4 +285,162 @@ function parseListaPersonas(texto) {
   return { personas: out, sin_pareja: sueltos };
 }
 
-module.exports = { cleanOcr, sugerir, placaKey, fechaMx, peso, dieselFromPdfText, dieselFromXml, cerrarDiesel, parsePps, PPS_COLS, excelDate, categoria, waNumero, parseListaPersonas };
+/* ── 2026-12-01: remisión de obra, tarifa por planta, pedido de WhatsApp y cruce con el Excel de la planta ── */
+
+/**
+ * La remisión que se firma en la obra (ejemplo real: remisión 5200, Plaza Tarantella, obra Barrial, unidad 006,
+ * base, 14 m³, 20 t, 7 viajes). Igual que cleanOcr: cada dato se valida; lo que no se lee queda null.
+ */
+function cleanRemision(o) {
+  if (!o || typeof o !== 'object') return null;
+  const n = (v, max) => { const x = num(typeof v === 'number' ? v : String(v == null ? '' : v).replace(/[^\d.,]/g, '').replace(',', '.')); return x != null && x > 0 && x <= max ? x : null; };
+  return {
+    folio: idOrNull(o.folio), fecha: fechaMx(o.fecha), cliente: strOrNull(o.cliente, 80), obra: strOrNull(o.obra, 80),
+    unidad: strOrNull(o.unidad, 20), material: strOrNull(o.material, 60), m3: n(o.m3, 60), toneladas: n(o.toneladas, 80),
+    horas_maquina: n(o.horas_maquina, 24), viajes: (() => { const v = n(o.viajes, 60); return v != null ? Math.round(v) : null; })(),
+    entrega: strOrNull(o.entrega, 80), firmada: ['si', 'no'].includes(o.firmada) ? o.firmada : null,
+    legible: ['si', 'parcial', 'no'].includes(o.legible) ? o.legible : 'parcial'
+  };
+}
+/** Número económico de una unidad: "RG-06-35-B (01)" -> 1, "006" -> 6. null si no hay uno claro. */
+function numeroEconomico(s) {
+  const t = String(s == null ? '' : s);
+  const m = t.match(/\((\d{1,4})\)\s*$/) || t.match(/^\s*(\d{1,4})\s*$/) || t.match(/(?:^|\D)(\d{1,4})\s*$/);
+  return m ? Number(m[1]) : null;
+}
+const ALERTA_TXT = {
+  remision_unidad_distinta: 'La unidad de la remisión no es el camión del viaje.',
+  toneladas_distintas: 'Las toneladas de la boleta y de la remisión no coinciden.',
+  fecha_distinta: 'La fecha de la boleta y la de la remisión no coinciden.',
+  cantidad_distinta: 'La cantidad capturada no es el neto de la boleta.',
+  remision_sin_firma: 'La remisión no está firmada.',
+  cliente_distinto: 'El cliente de la boleta y el de la remisión no coinciden.'
+};
+/** Compara la boleta, la remisión y lo capturado. Devuelve avisos; nunca corrige nada. */
+function compararDocs({ boleta, remision, camion, fecha, cantidad, unidad }) {
+  const out = [];
+  const b = boleta || {}, r = remision || {};
+  const ne = camion ? numeroEconomico(camion) : null, nr = r.unidad ? numeroEconomico(r.unidad) : null;
+  if (ne != null && nr != null && ne !== nr) out.push('remision_unidad_distinta');
+  if (b.toneladas != null && r.toneladas != null) { const d = Math.abs(b.toneladas - r.toneladas); if (d > 0.3 && d / b.toneladas > 0.03) out.push('toneladas_distintas'); }
+  if (b.fecha && r.fecha && b.fecha !== r.fecha) out.push('fecha_distinta');
+  if (unidad === 'tonelada' && b.toneladas != null && cantidad != null && Math.abs(Number(cantidad) - b.toneladas) > 0.05) out.push('cantidad_distinta');
+  if (r.firmada === 'no') out.push('remision_sin_firma');
+  const cb = alnum(b.cliente), cr = alnum(r.cliente);
+  if (cb.length >= 3 && cr.length >= 3 && !cb.includes(cr) && !cr.includes(cb)) out.push('cliente_distinto');
+  return out.map((codigo) => ({ codigo, texto: ALERTA_TXT[codigo] }));
+}
+
+/**
+ * La tarifa la deciden la planta, la obra y el material. Una tarifa ligada a otra planta u otra obra queda fuera.
+ * Si dos quedan empatadas no se elige: se devuelven como candidatas.
+ */
+function elegirTarifa(tarifas, q) {
+  const mat = alnum(q && q.material);
+  const sc = (tarifas || []).filter((t) => t.active !== false).map((t) => {
+    if (t.obra_id && q.obra_id && Number(t.obra_id) !== Number(q.obra_id)) return null;
+    if (t.planta_id && q.planta_id && Number(t.planta_id) !== Number(q.planta_id)) return null;
+    const tm = alnum(t.material);
+    if (tm && mat && !tm.includes(mat) && !mat.includes(tm)) return null;
+    let s = 0;
+    if (t.obra_id && q.obra_id) s += 4;
+    if (t.planta_id && q.planta_id) s += 2;
+    if (tm && mat) s += 1;
+    return { t, s };
+  }).filter((x) => x && x.s > 0).sort((a, b) => b.s - a.s);
+  if (!sc.length) return { tarifa_id: null, candidatas: [] };
+  const top = sc.filter((x) => x.s === sc[0].s);
+  return { tarifa_id: top.length === 1 ? top[0].t.id : null, candidatas: top.map((x) => x.t.id) };
+}
+
+/* Pedido de WhatsApp: "Para Santiago, cuatro camiones cortos para mañana". Propone; nunca guarda. */
+const NUM_PAL = { UN: 1, UNO: 1, UNA: 1, DOS: 2, TRES: 3, CUATRO: 4, CINCO: 5, SEIS: 6, SIETE: 7, OCHO: 8, NUEVE: 9, DIEZ: 10, ONCE: 11, DOCE: 12,
+  TRECE: 13, CATORCE: 14, QUINCE: 15, DIECISEIS: 16, DIECISIETE: 17, DIECIOCHO: 18, DIECINUEVE: 19, VEINTE: 20 };
+const DIAS_PAL = { LUNES: 0, MARTES: 1, MIERCOLES: 2, JUEVES: 3, VIERNES: 4, SABADO: 5, DOMINGO: 6 };
+const MATERIALES = ['carpeta', 'escombro', 'recuperado', 'fresado', 'base', 'arena', 'grava', 'mixto', 'tierra', 'despalme', 'sello', 'asfalto'];
+const VACIAS = new Set(['PARA', 'PRIV', 'PRIVADA', 'OBRA', 'CARRETERA', 'NACIONAL', 'SICT', 'DEL', 'LAS', 'LOS', 'CON', 'POR', 'EN', 'DE', 'LA', 'EL', 'VIAJES', 'INTERNOS', 'PLANTAS', 'PLANTA']);
+function parsePedido(texto, ctx) {
+  const t = fold(texto).replace(/[^A-Z0-9/ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const hoy = (ctx && ctx.hoy) || null, entendido = [], dudas = [];
+  const out = { fecha: null, camiones: null, tipo: null, material: null, obra_id: null, obra_candidatas: [], entendido, dudas };
+  if (!t) { dudas.push('El mensaje está vacío.'); return out; }
+  const cm = t.match(/\b(\d{1,2}|UN|UNO|UNA|DOS|TRES|CUATRO|CINCO|SEIS|SIETE|OCHO|NUEVE|DIEZ|ONCE|DOCE|TRECE|CATORCE|QUINCE|DIECISEIS|DIECISIETE|DIECIOCHO|DIECINUEVE|VEINTE)\s+(CAMIONES|CAMION|UNIDADES|UNIDAD|TORTONS?|VOLTEOS?|CORTOS?|TOLVAS?|PLATAFORMAS?|GONDOLAS?)\b/);
+  if (cm) { const n = /^\d+$/.test(cm[1]) ? Number(cm[1]) : NUM_PAL[cm[1]]; if (n >= 1 && n <= 60) { out.camiones = n; entendido.push(`${n} camión(es)`); } }
+  if (/\b(CORTOS?|TORTONS?)\b/.test(t)) out.tipo = 'Torton'; else if (/\b(TOLVAS?|LARGOS?|GONDOLAS?)\b/.test(t)) out.tipo = 'Tolva'; else if (/\bPLATAFORMAS?\b/.test(t)) out.tipo = 'Plataforma';
+  if (out.tipo) entendido.push('tipo ' + out.tipo);
+  if (hoy) {
+    let f = null;
+    if (/\bPASADO MANANA\b/.test(t)) f = M.sumarDias(hoy, 2);
+    else if (/\b(PARA|DE) MANANA\b|^MANANA\b|\bMANANA (TEMPRANO|EN LA|A LAS|POR LA)\b/.test(t) && !/\b(EN|POR|DE) LA MANANA\b/.test(t.replace(/\b(PARA|DE) MANANA\b/, ''))) f = M.sumarDias(hoy, 1);
+    else if (/\bHOY\b/.test(t)) f = hoy;
+    if (!f) {
+      const dm = t.match(/\b(LUNES|MARTES|MIERCOLES|JUEVES|VIERNES|SABADO|DOMINGO)\b/);
+      if (dm) { const dHoy = (new Date(hoy + 'T00:00:00Z').getUTCDay() + 6) % 7; let k = (DIAS_PAL[dm[1]] - dHoy + 7) % 7; if (k === 0) k = 7; f = M.sumarDias(hoy, k); }
+    }
+    if (!f) { const dd = t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/); if (dd) f = fechaMx(`${dd[1]}/${dd[2]}/${dd[3] || hoy.slice(0, 4)}`); }
+    if (f) { out.fecha = f; entendido.push('fecha ' + f); } else dudas.push('No encontré la fecha; quedó hoy.');
+  }
+  const mat = MATERIALES.find((m) => new RegExp('\\b' + fold(m) + '\\b').test(t));
+  if (mat) { out.material = mat; entendido.push('material ' + mat); }
+  const palabras = new Set(t.split(' '));
+  const sc = ((ctx && ctx.obras) || []).filter((o) => o.active !== false).map((o) => {
+    let s = 0;
+    if (o.clave && alnum(o.clave).length >= 2 && palabras.has(alnum(o.clave))) s += 3;
+    const toks = fold(o.nombre).split(/[^A-Z0-9]+/).filter((w) => w.length >= 3 && !VACIAS.has(w));
+    s += toks.filter((w) => palabras.has(w)).length;
+    return { o, s };
+  }).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  if (sc.length) {
+    const top = sc.filter((x) => x.s === sc[0].s);
+    out.obra_candidatas = top.map((x) => x.o.id);
+    if (top.length === 1) { out.obra_id = top[0].o.id; entendido.push('obra ' + top[0].o.nombre); } else dudas.push('El mensaje puede ser de varias obras: elige una.');
+  } else dudas.push('No reconocí la obra: elígela.');
+  if (out.camiones == null) dudas.push('No encontré cuántos camiones; quedó 1.');
+  return out;
+}
+
+/**
+ * Lee el Excel de viajes que manda el gerente de plantas: encabezados con fecha, boleta/ticket/folio y toneladas
+ * (placas o unidad, opcional). Cada renglón válido queda con su número; los inválidos se reportan.
+ */
+function filasPlanta(rows) {
+  const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z]/g, '');
+  const hi = (rows || []).findIndex((r) => r.some((c) => /fecha/.test(norm(c))) && r.some((c) => /ticket|boleta|folio/.test(norm(c))));
+  if (hi < 0) return { error: 'sin_encabezados' };
+  const head = rows[hi].map(norm), col = (re) => head.findIndex((h) => re.test(h));
+  const cF = col(/fecha/), cT = col(/ticket|boleta|folio/), cQ = col(/tonelada|^ton|peso|neto|cantidad/), cP = col(/placa|unidad|camion|economico/);
+  if (cQ < 0) return { error: 'sin_columna_toneladas' };
+  const filas = [], errores = [];
+  for (let i = hi + 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.every((c) => String(c).trim() === '')) continue;
+    if (r.some((c) => /^\s*(gran\s+)?total(es)?\s*:?\s*$/i.test(String(c)))) continue;
+    const fecha = excelDate(r[cF]), ticket = idOrNull(r[cT]), q = num(r[cQ]);
+    if (!fecha || q == null || q <= 0 || q > 10000) { errores.push({ renglon: i + 1, motivo: !fecha ? 'fecha' : 'cantidad' }); continue; }
+    filas.push({ renglon: i + 1, fecha, ticket, toneladas: q, placa: cP >= 0 ? strOrNull(r[cP], 30) : null });
+  }
+  return { filas, errores };
+}
+/** Cruza el Excel de la planta con los viajes de NeoHaul de esas fechas. No escribe nada. */
+function cruzarViajes(filas, viajes) {
+  const k = (s) => alnum(s);
+  const porTicket = new Map();
+  for (const v of viajes || []) if (v.ticket_no) { const key = k(v.ticket_no); porTicket.set(key, (porTicket.get(key) || []).concat(v)); }
+  const usados = new Set(), coinciden = [], diferencias = [], solo_planta = [];
+  for (const f of filas || []) {
+    const cand = f.ticket ? (porTicket.get(k(f.ticket)) || []).filter((v) => !usados.has(v.id)) : [];
+    if (!cand.length) { solo_planta.push(f); continue; }
+    const v = cand.find((x) => String(x.fecha).slice(0, 10) === f.fecha) || cand[0];
+    usados.add(v.id);
+    const dif = [];
+    if (String(v.fecha).slice(0, 10) !== f.fecha) dif.push('fecha');
+    if (v.unidad === 'tonelada' && Math.abs(Number(v.cantidad) - f.toneladas) > 0.01) dif.push('toneladas');
+    if (f.placa && v.placas && placaKey(f.placa) !== placaKey(v.placas) && numeroEconomico(f.placa) !== numeroEconomico(v.camion)) dif.push('camion');
+    (dif.length ? diferencias : coinciden).push({ ...f, viaje_id: v.id, viaje_fecha: String(v.fecha).slice(0, 10), viaje_cantidad: Number(v.cantidad), viaje_unidad: v.unidad, camion: v.camion || null, estado: v.estado, diferencias: dif });
+  }
+  const solo_neohaul = (viajes || []).filter((v) => !usados.has(v.id)).map((v) => ({ viaje_id: v.id, fecha: String(v.fecha).slice(0, 10), ticket: v.ticket_no, cantidad: Number(v.cantidad), unidad: v.unidad, camion: v.camion || null, estado: v.estado }));
+  return { coinciden, diferencias, solo_planta, solo_neohaul };
+}
+
+module.exports = { cleanOcr, sugerir, placaKey, fechaMx, peso, dieselFromPdfText, dieselFromXml, cerrarDiesel, parsePps, PPS_COLS, excelDate, categoria, waNumero, parseListaPersonas,
+  cleanRemision, numeroEconomico, compararDocs, ALERTA_TXT, elegirTarifa, parsePedido, filasPlanta, cruzarViajes };

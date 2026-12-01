@@ -332,3 +332,74 @@ ALTER TABLE nh_drivers ADD COLUMN IF NOT EXISTS fecha_baja DATE;
 ALTER TABLE nh_drivers ADD COLUMN IF NOT EXISTS notas VARCHAR(300);
 ALTER TABLE nh_nomina ADD COLUMN IF NOT EXISTS descuento NUMERIC(14,2) NOT NULL DEFAULT 0;
 ALTER TABLE nh_nomina ADD COLUMN IF NOT EXISTS bono_puntualidad NUMERIC(14,2) NOT NULL DEFAULT 0;
+
+-- ── 2026-12-01: plan de mejoras (documento «Flujo operativo NeoHaul – HTR», dic-2026) ──
+-- Semana operativa configurable: NeoHaul corre de jueves a miércoles (S48 = 19 al 25 nov). 0 = lunes … 6 = domingo.
+ALTER TABLE nh_tenants ADD COLUMN IF NOT EXISTS semana_inicio SMALLINT;
+UPDATE nh_tenants SET semana_inicio=3 WHERE semana_inicio IS NULL AND slug IN ('neohaul','neohaul-demo');
+
+-- Plantas de carga (Santiago, Cadereyta): la tarifa depende de la planta, la obra y el material.
+CREATE TABLE IF NOT EXISTS nh_plantas (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  nombre VARCHAR(120) NOT NULL,
+  clave VARCHAR(40),
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS nh_plantas_tenant_ix ON nh_plantas (tenant_id);
+ALTER TABLE nh_tarifas ADD COLUMN IF NOT EXISTS planta_id INTEGER;
+ALTER TABLE nh_tarifas ADD COLUMN IF NOT EXISTS obra_id INTEGER;
+
+-- El viaje lleva dos documentos: la boleta de báscula (planta) y la remisión firmada (obra).
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS planta_id INTEGER;
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS cliente_final VARCHAR(160);
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS remision_no VARCHAR(60);
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS remision_file_id INTEGER;
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS remision_ocr JSONB;
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS m3 NUMERIC(10,2);
+ALTER TABLE nh_viajes ADD COLUMN IF NOT EXISTS alertas JSONB;
+CREATE INDEX IF NOT EXISTS nh_viajes_remision_ix ON nh_viajes (tenant_id, remision_no);
+
+-- Caja chica: los gastos pagados de contado (casetas, maniobras, talachas) y las reposiciones del fondo.
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS pago VARCHAR(20) NOT NULL DEFAULT 'credito'; -- credito | caja_chica
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS autorizado_at TIMESTAMPTZ;
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS autorizado_por INTEGER;
+CREATE TABLE IF NOT EXISTS nh_caja_chica (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  fecha DATE NOT NULL,
+  monto NUMERIC(14,2) NOT NULL,            -- positivo = reposición del fondo
+  nota VARCHAR(300),
+  created_by INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS nh_caja_chica_tenant_ix ON nh_caja_chica (tenant_id, fecha);
+
+-- La decisión del jueves: el saldo en banco con que Osbaldo arma la propuesta de la semana.
+CREATE TABLE IF NOT EXISTS nh_pps_semana (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  semana DATE NOT NULL,
+  disponible NUMERIC(14,2),
+  nota VARCHAR(300),
+  updated_by INTEGER,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS nh_pps_semana_uq ON nh_pps_semana (tenant_id, semana);
+
+-- Nómina por componentes: cada empresa de servicios que factura una parte de la nómina de la semana.
+CREATE TABLE IF NOT EXISTS nh_nomina_comp (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  semana DATE NOT NULL,
+  empresa VARCHAR(200) NOT NULL,
+  concepto VARCHAR(200),
+  periodicidad VARCHAR(20) NOT NULL DEFAULT 'semanal', -- semanal | catorcenal | directa
+  monto NUMERIC(14,2) NOT NULL,
+  gasto_id INTEGER,
+  created_by INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS nh_nomina_comp_ix ON nh_nomina_comp (tenant_id, semana);
+ALTER TABLE nh_nomina ADD COLUMN IF NOT EXISTS bono_asistencia NUMERIC(14,2) NOT NULL DEFAULT 0;

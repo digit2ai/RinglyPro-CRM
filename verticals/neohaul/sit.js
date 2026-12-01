@@ -247,9 +247,9 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     ok('diésel repartido por km: $333.33 / $666.67', rep.status === 200 && near(rep.json.reparto[0].monto, 333.33) && near(rep.json.reparto[1].monto, 666.67) && near(rep.json.total, 1000));
     ok('reparto con camión de otra empresa = 404', (await req('PUT', `/gastos/${dz.id}/reparto`, { cookie: dirB, body: { filas: [{ truck_id: t1.id, km: 1 }] } })).status === 404);
     ok('no se reparte un gasto ya asignado a un camión', (await req('PUT', `/gastos/${g1.id}/reparto`, { cookie: capA, body: { filas: [{ truck_id: t2.id, km: 1 }] } })).status === 409);
-    ok('programar más que el saldo = 400', (await req('PATCH', '/gastos/' + g1.id, { cookie: capA, body: { estado: 'programado', monto_propuesto: 999 } })).status === 400);
-    await req('PATCH', '/gastos/' + g1.id, { cookie: capA, body: { estado: 'programado', monto_propuesto: 100, semana_pago: '2026-11-12' } });
-    const pg = (await req('PATCH', '/gastos/' + g1.id, { cookie: capA, body: { estado: 'pagado' } })).json;
+    ok('programar más que el saldo = 400', (await req('PATCH', '/gastos/' + g1.id, { cookie: dirA, body: { estado: 'programado', monto_propuesto: 999 } })).status === 400);
+    await req('PATCH', '/gastos/' + g1.id, { cookie: dirA, body: { estado: 'programado', monto_propuesto: 100, semana_pago: '2026-11-12' } });
+    const pg = (await req('PATCH', '/gastos/' + g1.id, { cookie: dirA, body: { estado: 'pagado' } })).json;
     ok('un gasto ya repartido no se asigna además a un camión', (await req('PATCH', '/gastos/' + dz.id, { cookie: capA, body: { truck_id: t1.id } })).status === 409);
     const dup = await req('PUT', `/gastos/${dz.id}/reparto`, { cookie: capA, body: { filas: [{ truck_id: t1.id, km: 300 }, { truck_id: t1.id, km: 300 }, { truck_id: t2.id, km: 600 }] } });
     ok('camión repetido en el reparto cuenta una sola vez', dup.json.reparto.length === 2 && near(dup.json.total, 1000));
@@ -367,7 +367,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     ok('$4,400 sin viajes: se corrige en su lugar a viaje, confirmada', b44n.unidad === 'viaje' && b44n.por_confirmar === false && b44n.active === true);
     ok('la corrección queda en la bitácora', (await sel("SELECT COUNT(*)::int AS n FROM nh_activity WHERE tenant_id=:t AND action='tarifa_confirmada'", { t: A }))[0].n === 2);
     // PPS: lo que la app sabe gana.
-    await req('PATCH', '/gastos/' + gPps[1].id, { cookie: capA, body: { estado: 'pagado' } });
+    await req('PATCH', '/gastos/' + gPps[1].id, { cookie: dirA, body: { estado: 'pagado' } });
     const pps3 = ppsBuf([[2, '', '', '', '', 0, '', 0], H, filaPps(1, 'CC 500', 46175, 6730.97, 'ESTACION OTRO NOMBRE', 7000), filaPps(2, 4002, 46174, 3000, 'REFACCIONES SIT', 3000, 'N16')]);
     const p3 = (await req('POST', '/gastos/importar-pps', { cookie: capA, raw: multipart({}, 'archivo', { name: 'PPS3.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: pps3 }) })).json;
     const g4002 = (await sel('SELECT * FROM nh_gastos WHERE id=:id', { id: gPps[1].id }))[0];
@@ -590,11 +590,103 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     ok('operación sana: no hay hallazgos inventados', hz2.length === 0, JSON.stringify(hz2.map((h) => h.codigo)));
     ok('el archivo de hallazgos no llega a un modelo ni a la base', !/require\(['"](\.\/(llm|db)|@anthropic)/.test(fs.readFileSync(path.join(__dirname, 'src', 'hallazgos.js'), 'utf8')));
     ok('el tablero devuelve hallazgos', Array.isArray((await req('GET', '/salud', { cookie: dirA })).json.hallazgos));
+
+    console.log('\nPlan de mejoras dic-2026 (documento NeoHaul – HTR)');
+    {
+    ok('semana de jueves a miércoles: S48 = 19 al 25 nov 2026', M.inicioSemana('2026-11-25', 3) === '2026-11-19' && M.inicioSemana('2026-11-19', 3) === '2026-11-19' && M.inicioSemana('2026-11-18', 3) === '2026-11-12' && M.numeroSemana('2026-11-19') === 48);
+    ok('semana de lunes sigue igual', M.inicioSemana('2026-11-15', 0) === '2026-11-09');
+    const obrasP = [{ id: 1, nombre: 'N22 Saltillo', clave: 'N22' }, { id: 2, nombre: 'N18 Santiago Carretera Nacional', clave: 'N18' }, { id: 3, nombre: 'Structor', clave: 'STRUCTOR' }];
+    const pp = D.parsePedido('Para Santiago, cuatro camiones cortos para mañana', { obras: obrasP, hoy: '2026-12-01' });
+    ok('pedido de WhatsApp: obra, 4 camiones cortos, mañana', pp.obra_id === 2 && pp.camiones === 4 && pp.tipo === 'Torton' && pp.fecha === '2026-12-02', JSON.stringify(pp));
+    const pq = D.parsePedido('mándame unos camiones', { obras: obrasP, hoy: '2026-12-01' });
+    ok('pedido sin obra ni cantidad: no adivina, lo dice', pq.obra_id === null && pq.camiones === null && pq.dudas.length >= 2);
+    ok('"el jueves" dicho el jueves es el de la semana que viene', D.parsePedido('3 camiones el jueves a la N22', { obras: obrasP, hoy: '2026-12-03' }).fecha === '2026-12-10');
+    const tfs = [{ id: 1, material: 'asfalto', planta_id: 10 }, { id: 2, material: 'asfalto', planta_id: 11 }, { id: 3, material: 'asfalto', planta_id: 10, obra_id: 5 }];
+    ok('tarifa: la de la planta y la obra gana', D.elegirTarifa(tfs, { planta_id: 10, obra_id: 5 }).tarifa_id === 3);
+    ok('tarifa de otra planta queda fuera', D.elegirTarifa(tfs, { planta_id: 11, obra_id: 9 }).tarifa_id === 2);
+    ok('tarifa empatada: no elige, devuelve candidatas', D.elegirTarifa([{ id: 1, planta_id: 10 }, { id: 2, planta_id: 10 }], { planta_id: 10 }).tarifa_id === null);
+    const alD = D.compararDocs({ boleta: { toneladas: 21.04, fecha: '2026-11-23', cliente: 'Structor' }, remision: { unidad: '006', toneladas: 20, fecha: '2026-11-24', firmada: 'no' }, camion: 'RG-06-35-B (01)', cantidad: 21.04, unidad: 'tonelada' });
+    ok('boleta contra remisión: unidad, toneladas, fecha y firma', ['remision_unidad_distinta', 'toneladas_distintas', 'fecha_distinta', 'remision_sin_firma'].every((c) => alD.some((a) => a.codigo === c)));
+    ok('boleta y remisión iguales: ninguna alerta', D.compararDocs({ boleta: { toneladas: 20, fecha: '2026-11-23' }, remision: { unidad: '01', toneladas: 20, fecha: '2026-11-23', firmada: 'si' }, camion: 'RG-06-35-B (01)', cantidad: 20, unidad: 'tonelada' }).length === 0);
+    ok('remisión: un número absurdo no pasa', D.cleanRemision({ m3: '500', toneladas: '20 t', viajes: '7' }).m3 === null && D.cleanRemision({ toneladas: '20 t' }).toneladas === 20);
+    const cz = D.cruzarViajes([{ ticket: 'A1', fecha: '2026-11-03', toneladas: 20 }, { ticket: 'A2', fecha: '2026-11-03', toneladas: 25 }, { ticket: 'A9', fecha: '2026-11-03', toneladas: 5 }],
+      [{ id: 1, ticket_no: 'A1', fecha: '2026-11-03', cantidad: 20, unidad: 'tonelada' }, { id: 2, ticket_no: 'A2', fecha: '2026-11-03', cantidad: 20, unidad: 'tonelada' }, { id: 3, ticket_no: 'A7', fecha: '2026-11-03', cantidad: 9, unidad: 'tonelada' }]);
+    ok('cruce: coincide, difiere, solo planta y solo NeoHaul', cz.coinciden.length === 1 && cz.diferencias.length === 1 && cz.diferencias[0].diferencias.includes('toneladas') && cz.solo_planta.length === 1 && cz.solo_neohaul.length === 1);
+
+    ok('el capturista no cambia el día de la semana', (await req('PUT', '/ajustes/semana', { cookie: capA, body: { semana_inicio: 3 } })).status === 404);
+    ok('el director pone la semana de jueves', (await req('PUT', '/ajustes/semana', { cookie: dirA, body: { semana_inicio: 3 } })).json.semana_inicio === 3);
+    const nS = (await req('GET', '/nomina?semana=2026-11-25', { cookie: dirA })).json;
+    ok('la nómina usa la semana de jueves y su número', nS.semana === '2026-11-19' && nS.numero === 48);
+    const nTrip = (await req('GET', '/nomina?semana=2026-11-03', { cookie: dirA })).json;
+    const fDrv = nTrip.filas.find((x) => x.driver_id === drv.id);
+    ok('los días con viaje vienen como asistencia', fDrv && fDrv.nuevo && fDrv.dias.mar === 'asistio', JSON.stringify(fDrv && fDrv.dias));
+    await req('PUT', '/nomina/config', { cookie: dirA, body: { comision_pct: 8, comision_min: 8, comision_max: 10, bono_puntualidad: 100, bono_asistencia: 200, descontar_faltas: false, dias_base: 7 } });
+    const nr = (await req('PUT', '/nomina', { cookie: dirA, body: { driver_id: drv.id, semana: '2026-12-10', dias: { jue: 'asistio', vie: 'retardo' }, salario: 1000, bonos: 0 } })).json;
+    ok('retardo quita el premio de puntualidad pero no el de asistencia', near(nr.bono_puntualidad, 0) && near(nr.bono_asistencia, 200) && near(nr.total, 1200), JSON.stringify(nr));
+    const comp = await req('POST', '/nomina/componentes', { cookie: capA, body: { semana: '2026-11-25', empresa: 'Servicios SIT', concepto: 'Nómina registrada', periodicidad: 'semanal', monto: 46757.95 } });
+    await req('POST', '/nomina/componentes', { cookie: capA, body: { semana: '2026-11-20', empresa: 'Gerencia SIT', periodicidad: 'catorcenal', monto: 11835.43 } });
+    const cg = (await req('GET', '/nomina/componentes?semana=2026-11-19', { cookie: dirA })).json;
+    ok('componentes de la nómina suman al centavo en su semana', comp.status === 201 && cg.filas.length === 2 && near(cg.total, 58593.38), JSON.stringify(cg.total));
+    ok('B no borra un componente de A', (await req('DELETE', '/nomina/componentes/' + comp.json.id, { cookie: dirB })).status === 404);
+
+    const plA = (await req('POST', '/plantas', { cookie: dirA, body: { nombre: 'Planta SIT', clave: 'PSIT' } })).json;
+    const plB = (await req('POST', '/plantas', { cookie: dirB, body: { nombre: 'Planta B' } })).json;
+    ok('una tarifa no se liga a la planta de otra empresa', (await req('POST', '/tarifas', { cookie: dirA, body: { nombre: 'X', unidad: 'viaje', precio: 1, planta_id: plB.id } })).status === 404);
+    const tPl = (await req('POST', '/tarifas', { cookie: dirA, body: { nombre: 'Planta SIT a Obra SIT', unidad: 'tonelada', precio: 150, planta_id: plA.id, obra_id: obra.id } })).json;
+    ok('sugiere la tarifa de esa planta y esa obra', (await req('GET', `/tarifas/sugerir?planta_id=${plA.id}&obra_id=${obra.id}`, { cookie: capA })).json.tarifa_id === tPl.id);
+    const vr = await req('POST', '/viajes', { cookie: capA, body: { fecha: '2026-12-11', obra_id: obra.id, tarifa_id: tPl.id, planta_id: plA.id, truck_id: t1.id, cantidad: 21.04, ticket_no: 'R-1',
+      ocr: { folio: 'R-1', fecha: '11/12/2026', peso_neto: '21040 kg', cliente: 'Structor' }, remision_ocr: { folio: '5200', unidad: '006', toneladas: '20', fecha: '11/12/2026', firmada: 'no', m3: '14' } } });
+    const vrc = vr.json || {};
+    ok('viaje con boleta y remisión: alertas, cliente final y m³', vr.status === 201 && vrc.remision_no === '5200' && vrc.cliente_final === 'Structor' && Number(vrc.m3) === 14 && (vrc.alertas || []).some((a) => a.codigo === 'remision_unidad_distinta') && (vrc.alertas || []).some((a) => a.codigo === 'remision_sin_firma'), JSON.stringify(vrc.alertas));
+    ok('el importe sigue saliendo de la tarifa', near(vrc.importe, 3156));
+    ok('la planta de otra empresa no entra a un viaje', (await req('POST', '/viajes', { cookie: capA, body: { fecha: '2026-12-11', obra_id: obra.id, tarifa_id: tPl.id, planta_id: plB.id, cantidad: 1 } })).status === 404);
+
+    const lp = (await req('POST', '/pedidos/leer', { cookie: capA, body: { texto: 'Para la Obra SIT, tres camiones para mañana' } })).json;
+    ok('el pedido pegado propone la obra y los camiones, sin guardar', lp.obra_id === obra.id && lp.camiones === 3 && !(await sel('SELECT id FROM nh_pedidos WHERE tenant_id=:t AND camiones=3', { t: A })).length);
+
+    const csvP = 'Fecha,Boleta,Toneladas\n2026-11-04,T-101,25\n2026-11-04,X-999,10\n';
+    const cr = await req('POST', '/viajes/cruce', { cookie: capA, raw: multipart({}, 'archivo', { name: 'planta.csv', type: 'text/csv', data: Buffer.from(csvP) }) });
+    ok('cruce con el Excel de la planta: diferencia y faltante, sin escribir', cr.status === 200 && cr.json.diferencias.some((x) => x.ticket === 'T-101') && cr.json.solo_planta.some((x) => x.ticket === 'X-999'), JSON.stringify(cr.json && { d: cr.json.diferencias.length, p: cr.json.solo_planta.length, e: cr.json.error }));
+    ok('el cruce de B no ve los viajes de A', ((await req('POST', '/viajes/cruce', { cookie: dirB, raw: multipart({}, 'archivo', { name: 'planta.csv', type: 'text/csv', data: Buffer.from(csvP) }) })).json.diferencias || []).length === 0);
+
+    ok('caja chica sin camión ni obra = 400', (await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-10', proveedor: 'Caseta SIT', categoria: 'casetas', total: 450, pago: 'caja_chica' } })).status === 400);
+    const ccj = (await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-10', proveedor: 'Caseta SIT', categoria: 'casetas', total: 450, pago: 'caja_chica', truck_id: t1.id, saldo: 450 } })).json;
+    ok('gasto de caja chica nace pagado y sin saldo', ccj.pago === 'caja_chica' && ccj.estado === 'pagado' && near(ccj.saldo, 0));
+    await req('POST', '/caja-chica', { cookie: capA, body: { fecha: '2026-12-09', monto: 1000 } });
+    const cj = (await req('GET', '/caja-chica?desde=2026-12-01&hasta=2026-12-31', { cookie: conA })).json;
+    ok('saldo del fondo = repuesto menos gastado', near(cj.saldo, 550) && cj.movimientos.length === 2, JSON.stringify(cj.saldo));
+    ok('un gasto de caja chica no se programa en el PPS', (await req('PATCH', '/gastos/' + ccj.id, { cookie: dirA, body: { estado: 'programado' } })).status === 409);
+
+    const [[dz]] = await db.query("INSERT INTO nh_gastos (tenant_id,fecha,proveedor,folio,categoria,total,saldo,origen) VALUES (:t,'2026-12-07','Gasolinera SIT','D-1','diesel',2000,2000,'cfdi') RETURNING id", { replacements: { t: A } });
+    const [[pv]] = await db.query("INSERT INTO nh_gastos (tenant_id,fecha,proveedor,folio,categoria,total,saldo) VALUES (:t,'2025-09-01','HTR Infraestructura','H-1','otros',1000,1000) RETURNING id", { replacements: { t: A } });
+    ok('diésel de la gasolinera sin autorizar no se programa', (await req('PATCH', '/gastos/' + dz.id, { cookie: dirA, body: { estado: 'programado' } })).json.error === 'diesel_sin_autorizar');
+    ok('el capturista no autoriza diésel', (await req('POST', `/gastos/${dz.id}/autorizar`, { cookie: capA, body: {} })).status === 404);
+    ok('el capturista no programa pagos (es la decisión del jueves)', (await req('PATCH', '/gastos/' + pv.id, { cookie: capA, body: { estado: 'programado' } })).status === 403);
+    ok('el director autoriza', !!(await req('POST', `/gastos/${dz.id}/autorizar`, { cookie: dirA, body: {} })).json.autorizado_at);
+    const ds = (await req('PUT', '/pps/disponible', { cookie: dirA, body: { semana: '2026-12-11', disponible: 2500 } })).json;
+    ok('el saldo del jueves se guarda en su semana', ds.semana === '2026-12-10' && near(ds.disponible, 2500));
+    ok('abono mayor que el saldo = 400', (await req('POST', '/pps/decision', { cookie: dirA, body: { semana: '2026-12-10', gasto_id: dz.id, decision: 'parcial', monto: 2500 } })).status === 400);
+    let dd = (await req('POST', '/pps/decision', { cookie: dirA, body: { semana: '2026-12-10', gasto_id: dz.id, decision: 'si' } })).json;
+    dd = (await req('POST', '/pps/decision', { cookie: dirA, body: { semana: '2026-12-10', gasto_id: pv.id, decision: 'parcial', monto: 300 } })).json;
+    ok('propuesta y remanente al centavo', near(dd.propuesta, 2300) && near(dd.remanente, 200), JSON.stringify({ p: dd.propuesta, r: dd.remanente }));
+    ok('la factura de más de 90 días se cuenta aparte', dd.antiguas.n >= 1 && dd.filas.find((g) => g.id === pv.id).dias > 90);
+    ok('la caja chica no aparece en la decisión', !dd.filas.some((g) => g.id === ccj.id));
+    ok('el contador no decide pagos', (await req('POST', '/pps/decision', { cookie: conA, body: { gasto_id: pv.id, decision: 'no' } })).status === 403);
+    ok('B no decide sobre una factura de A', (await req('POST', '/pps/decision', { cookie: dirB, body: { gasto_id: pv.id, decision: 'no' } })).status === 404);
+    const dNo = (await req('POST', '/pps/decision', { cookie: dirA, body: { semana: '2026-12-10', gasto_id: pv.id, decision: 'no' } })).json;
+    ok('"No" la quita de la propuesta', near(dNo.propuesta, 2000) && dNo.filas.find((g) => g.id === pv.id).decision === 'no');
+
+    const tbP = (await req('GET', '/tablero?desde=2026-12-11', { cookie: dirA })).json;
+    ok('el tablero trae la agenda de la semana y la posición con HTR', tbP.desde === '2026-12-10' && tbP.agenda.length === 6 && tbP.htr && near(tbP.htr.le_debemos.saldo, 1000), JSON.stringify({ d: tbP.desde, h: tbP.htr && tbP.htr.le_debemos }));
+    ok('agenda: el jueves pide el saldo en banco y ya lo tiene', tbP.agenda.find((a) => a.dia === 'jueves').listo === true);
+    ok('Dalia lee la decisión del jueves y la caja chica', (await require('./src/dalia').TOOLS.map((t) => t.name)).includes('decision_pps') && require('./src/dalia').TOOLS.some((t) => t.name === 'caja_chica'));
+    ok('el lector de remisiones no calcula importes', !/importe|M\.|money/.test(fs.readFileSync(path.join(__dirname, 'src', 'llm.js'), 'utf8').split('SYSTEM_REMISION')[1].split('function leerImagen')[0]));
+    }
   } catch (e) {
     ok('sin excepciones', false, e && (e.stack || e.message));
   } finally {
     for (const t of tenants) {
-      for (const tb of ['nh_diesel_cargas', 'nh_activity', 'nh_taller', 'nh_nomina', 'nh_gasto_reparto', 'nh_gastos', 'nh_facturas', 'nh_estimaciones', 'nh_viajes', 'nh_files', 'nh_asignaciones', 'nh_pedidos', 'nh_tarifas', 'nh_obras', 'nh_clients', 'nh_drivers', 'nh_trucks', 'nh_users']) {
+      for (const tb of ['nh_caja_chica', 'nh_pps_semana', 'nh_nomina_comp', 'nh_plantas', 'nh_diesel_cargas', 'nh_activity', 'nh_taller', 'nh_nomina', 'nh_gasto_reparto', 'nh_gastos', 'nh_facturas', 'nh_estimaciones', 'nh_viajes', 'nh_files', 'nh_asignaciones', 'nh_pedidos', 'nh_tarifas', 'nh_obras', 'nh_clients', 'nh_drivers', 'nh_trucks', 'nh_users']) {
         await db.query(`DELETE FROM ${tb} WHERE tenant_id=:t`, { replacements: { t } }).catch(() => {});
       }
       await db.query('DELETE FROM nh_tenants WHERE id=:t', { replacements: { t } }).catch(() => {});

@@ -51,9 +51,9 @@ const ROLES = ['soporte', 'director', 'administrador', 'capturista', 'contador']
 const SUPER = ['owner', 'soporte']; // hacen absolutamente todo, incluido crear directores y soporte
 const EMPRESAS = ['NeoHaul', 'TTS', 'SEMAQSA', 'Externo'];
 const UNIDADES = ['tonelada', 'dia', 'viaje'];
-const CATEG_GASTO = ['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'nomina', 'otros'];
+const CATEG_GASTO = ['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'maniobras', 'talachas', 'nomina', 'otros'];
 const DIAS = ['lun', 'mar', 'mie', 'jue', 'vie', 'sab', 'dom'];
-const INCIDENCIAS = ['asistio', 'falto', 'incapacidad', 'vacaciones', 'descanso'];
+const INCIDENCIAS = ['asistio', 'retardo', 'falto', 'incapacidad', 'vacaciones', 'descanso'];
 
 let TENANT_SEED = null;
 const ready = schema.init(db).then((id) => { TENANT_SEED = id; }).catch((e) => { console.error('[neohaul] schema init failed:', e.message); throw e; });
@@ -268,7 +268,7 @@ api.use(async (req, res, next) => {
 });
 api.get('/auth/me', async (req, res) => {
   const t = await one('SELECT id,name FROM nh_tenants WHERE id=:t', { t: req.tenant });
-  res.json({ user: req.user, tenant: t, ticket_reader: llm.aiEnabled() });
+  res.json({ user: req.user, tenant: t, ticket_reader: llm.aiEnabled(), semana_inicio: await semanaDow(req.tenant) });
 });
 api.post('/auth/password', async (req, res) => {
   const cur = String((req.body && req.body.current) || ''), nw = String((req.body && req.body.new) || '');
@@ -304,6 +304,20 @@ api.use((req, res, next) => {
 /** Fila del tenant o null. Toda lectura por id pasa por aquí. */
 const own = (table, id, t) => one(`SELECT * FROM ${table} WHERE id=:id AND tenant_id=:t`, { id, t: t }, undefined);
 
+/* ── semana operativa por empresa (NeoHaul: jueves a miércoles) ──────── */
+const semCache = new Map();
+async function semanaDow(tenant) {
+  const c = semCache.get(tenant);
+  if (c && c.at > Date.now() - 15000) return c.dow;
+  const r = await one('SELECT semana_inicio FROM nh_tenants WHERE id=:t', { t: tenant });
+  const dow = r && r.semana_inicio != null && r.semana_inicio >= 0 && r.semana_inicio <= 6 ? Number(r.semana_inicio) : 0;
+  semCache.set(tenant, { dow, at: Date.now() });
+  return dow;
+}
+/** Primer día de la semana operativa que contiene la fecha (o null si la fecha no es válida). */
+const iniSem = async (tenant, fecha) => (fecha ? M.inicioSemana(fecha, await semanaDow(tenant)) : null);
+const DOW_NOMBRE = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
+
 /* ── catálogos (camiones, choferes, clientes, obras, tarifas) ────────── */
 const BAD = Symbol('invalido');
 const tel = (v) => { if (v === '' || v == null) return null; const w = D.waNumero(v); return w ? '+' + w : BAD; };
@@ -332,8 +346,10 @@ const CAT = {
     required: ['client_id', 'nombre'], refs: { client_id: 'nh_clients' } },
   tarifas: { table: 'nh_tarifas', order: 'nombre',
     fields: { nombre: (v) => str(v, 200) || undefined, material: (v) => strOrNull(v, 60), origen: (v) => strOrNull(v, 120), destino: (v) => strOrNull(v, 120),
-      unidad: (v) => (UNIDADES.includes(v) ? v : undefined), precio: (v) => moneyIn(v), por_confirmar: (v) => !!v, nota: (v) => strOrNull(v, 300), active: (v) => !!v },
-    required: ['nombre', 'unidad', 'precio'] }
+      unidad: (v) => (UNIDADES.includes(v) ? v : undefined), precio: (v) => moneyIn(v), por_confirmar: (v) => !!v, nota: (v) => strOrNull(v, 300), active: (v) => !!v,
+      planta_id: (v) => (v ? intId(v) : null), obra_id: (v) => (v ? intId(v) : null) },
+    required: ['nombre', 'unidad', 'precio'], refs: { planta_id: 'nh_plantas', obra_id: 'nh_obras' } },
+  plantas: { table: 'nh_plantas', order: 'nombre', fields: { nombre: (v) => str(v, 120) || undefined, clave: (v) => strOrNull(v, 40), active: (v) => !!v }, required: ['nombre'] }
 };
 function pick(spec, body, partial) {
   const out = {};
@@ -412,6 +428,19 @@ api.post('/pedidos', async (req, res) => {
     { t: req.tenant, f: fecha, o: obra, ta: tarifa, m: strOrNull(b.material, 60), c: camiones, s: strOrNull(b.solicitante, 160), n: strOrNull(b.notas, 500), u: req.user.id });
   audit(req, 'pedido_created', r[0].id);
   res.status(201).json(r[0]);
+});
+/** Pega el mensaje de WhatsApp del pedido: propone obra, camiones, fecha y material. No guarda nada. */
+api.post('/pedidos/leer', async (req, res) => {
+  const texto = str(req.body && req.body.texto, 1000);
+  if (!texto) return res.status(400).json({ error: 'falta_texto' });
+  const obras = await sel('SELECT id, nombre, clave, active FROM nh_obras WHERE tenant_id=:t', { t: req.tenant });
+  const p = D.parsePedido(texto, { obras, hoy: hoyMx() });
+  if (p.obra_id) {
+    const tarifas = await sel('SELECT id, nombre, material, planta_id, obra_id, active FROM nh_tarifas WHERE tenant_id=:t AND active', { t: req.tenant });
+    const t = D.elegirTarifa(tarifas, { obra_id: p.obra_id, material: p.material });
+    p.tarifa_id = t.tarifa_id;
+  }
+  res.json(p);
 });
 api.patch('/pedidos/:id', async (req, res) => {
   const id = intId(req.params.id), p = id && (await own('nh_pedidos', id, req.tenant));
@@ -508,20 +537,34 @@ api.post('/viajes/leer-ticket', upload.single('foto'), async (req, res) => {
   const propuesta = cleanOcr(raw);
   res.json({ file_id: f.id, propuesta, sugerencias: propuesta ? await sugerencias(req, propuesta) : null, leido_por: raw ? 'modelo' : (llm.aiEnabled() ? 'sin_lectura' : 'captura_manual') });
 });
+/** Foto de la remisión firmada en la obra. Propone sus datos; no crea ni cambia ningún viaje. */
+api.post('/viajes/leer-remision', upload.single('foto'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'falta_foto' });
+  const f = await storeFile(req, 'remision', req.file);
+  if (f.error) return res.status(f.status).json({ error: f.error });
+  const raw = f.mime === 'image/jpeg' ? await llm.leerRemision(f.buffer) : null;
+  res.json({ file_id: f.id, propuesta: D.cleanRemision(raw), leido_por: raw ? 'modelo' : (llm.aiEnabled() ? 'sin_lectura' : 'captura_manual') });
+});
+/** La tarifa que toca por planta + obra + material. Si hay empate no elige: devuelve las candidatas. */
+api.get('/tarifas/sugerir', async (req, res) => {
+  const tarifas = await sel('SELECT id, nombre, material, planta_id, obra_id, active FROM nh_tarifas WHERE tenant_id=:t AND active', { t: req.tenant });
+  res.json(D.elegirTarifa(tarifas, { planta_id: intId(req.query.planta_id), obra_id: intId(req.query.obra_id), material: str(req.query.material, 60) }));
+});
 api.post('/archivos', upload.single('archivo'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'falta_archivo' });
-  const kind = ['ticket', 'vale', 'factura', 'otro'].includes(req.body && req.body.kind) ? req.body.kind : 'otro';
+  const kind = ['ticket', 'vale', 'remision', 'factura', 'recibo', 'otro'].includes(req.body && req.body.kind) ? req.body.kind : 'otro';
   const f = await storeFile(req, kind, req.file);
   if (f.error) return res.status(f.status).json({ error: f.error });
   res.status(201).json({ file_id: f.id });
 });
 
 /* ── viajes ──────────────────────────────────────────────────────────── */
-const VIAJE_SQL = `SELECT v.*, o.nombre AS obra, ta.nombre AS tarifa, k.unidad AS camion, k.empresa, d.nombre AS chofer
+const VIAJE_SQL = `SELECT v.*, o.nombre AS obra, ta.nombre AS tarifa, k.unidad AS camion, k.placas, k.empresa, d.nombre AS chofer, pl.nombre AS planta
   FROM nh_viajes v JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id JOIN nh_tarifas ta ON ta.id=v.tarifa_id AND ta.tenant_id=v.tenant_id
-  LEFT JOIN nh_trucks k ON k.id=v.truck_id AND k.tenant_id=v.tenant_id LEFT JOIN nh_drivers d ON d.id=v.driver_id AND d.tenant_id=v.tenant_id`;
+  LEFT JOIN nh_trucks k ON k.id=v.truck_id AND k.tenant_id=v.tenant_id LEFT JOIN nh_drivers d ON d.id=v.driver_id AND d.tenant_id=v.tenant_id
+  LEFT JOIN nh_plantas pl ON pl.id=v.planta_id AND pl.tenant_id=v.tenant_id`;
 api.get('/viajes', async (req, res) => {
-  const desde = date(req.query.desde) || M.lunes(hoyMx()), hasta = date(req.query.hasta) || M.sumarDias(desde, 6);
+  const desde = date(req.query.desde) || (await iniSem(req.tenant, hoyMx())), hasta = date(req.query.hasta) || M.sumarDias(desde, 6);
   const where = ['v.tenant_id=:t', 'v.fecha BETWEEN :d AND :h'], r = { t: req.tenant, d: desde, h: hasta };
   if (intId(req.query.obra_id)) { where.push('v.obra_id=:o'); r.o = intId(req.query.obra_id); }
   if (['capturado', 'confirmado'].includes(req.query.estado)) { where.push('v.estado=:e'); r.e = req.query.estado; }
@@ -542,17 +585,23 @@ async function buildViaje(req, b, prev) {
     cantidad: b.cantidad !== undefined ? num(b.cantidad) : prev && Number(prev.cantidad),
     ticket_file_id: b.ticket_file_id !== undefined ? (b.ticket_file_id ? intId(b.ticket_file_id) : null) : prev ? prev.ticket_file_id : null,
     vale_file_id: b.vale_file_id !== undefined ? (b.vale_file_id ? intId(b.vale_file_id) : null) : prev ? prev.vale_file_id : null,
-    notas: b.notas !== undefined ? strOrNull(b.notas, 500) : prev ? prev.notas : null
+    notas: b.notas !== undefined ? strOrNull(b.notas, 500) : prev ? prev.notas : null,
+    planta_id: b.planta_id !== undefined ? (b.planta_id ? intId(b.planta_id) : null) : prev ? prev.planta_id : null,
+    cliente_final: b.cliente_final !== undefined ? strOrNull(b.cliente_final, 160) : prev ? prev.cliente_final : null,
+    remision_no: b.remision_no !== undefined ? strOrNull(b.remision_no, 60) : prev ? prev.remision_no : null,
+    remision_file_id: b.remision_file_id !== undefined ? (b.remision_file_id ? intId(b.remision_file_id) : null) : prev ? prev.remision_file_id : null,
+    m3: b.m3 !== undefined ? (b.m3 === '' || b.m3 == null ? null : num(b.m3)) : prev ? prev.m3 : null
   };
   if (!v.fecha) return { error: 'fecha_invalida' };
+  if (v.m3 != null && !(v.m3 > 0 && v.m3 <= 100)) return { error: 'm3_invalido' };
   if (v.cantidad == null || v.cantidad <= 0 || v.cantidad > 10000) return { error: 'cantidad_invalida' };
   if (!v.obra_id || !(await own('nh_obras', v.obra_id, req.tenant))) return { error: 'obra_not_found', status: 404 };
   const tarifa = v.tarifa_id && (await own('nh_tarifas', v.tarifa_id, req.tenant));
   if (!tarifa) return { error: 'tarifa_not_found', status: 404 };
-  for (const [k, table] of [['truck_id', 'nh_trucks'], ['driver_id', 'nh_drivers'], ['pedido_id', 'nh_pedidos']]) {
+  for (const [k, table] of [['truck_id', 'nh_trucks'], ['driver_id', 'nh_drivers'], ['pedido_id', 'nh_pedidos'], ['planta_id', 'nh_plantas']]) {
     if (v[k] && !(await own(table, v[k], req.tenant))) return { error: k.replace('_id', '') + '_not_found', status: 404 };
   }
-  for (const k of ['ticket_file_id', 'vale_file_id']) {
+  for (const k of ['ticket_file_id', 'vale_file_id', 'remision_file_id']) {
     if (v[k] && !(await one('SELECT id FROM nh_files WHERE id=:id AND tenant_id=:t', { id: v[k], t: req.tenant }))) return { error: 'file_not_found', status: 404 };
   }
   // El precio es una FOTO tomada al capturar: editar notas o camión no re-cotiza un viaje viejo con la
@@ -562,8 +611,18 @@ async function buildViaje(req, b, prev) {
   v.precio_unitario = mismaTarifa ? Number(prev.precio_unitario) : Number(tarifa.precio);
   v.importe = M.importe(v.cantidad, v.precio_unitario);
   if (v.importe == null) return { error: 'importe_invalido' };
+  // La remisión leída se guarda limpia; las alertas comparan boleta, remisión y lo capturado (solo avisan).
+  v.remision_ocr = b.remision_ocr !== undefined ? (b.remision_ocr && typeof b.remision_ocr === 'object' ? D.cleanRemision(b.remision_ocr) : null) : prev ? prev.remision_ocr : null;
+  const boleta = b.ocr && typeof b.ocr === 'object' ? cleanOcr(b.ocr) : prev ? prev.ocr : null;
+  const truck = v.truck_id ? await own('nh_trucks', v.truck_id, req.tenant) : null;
+  if (!v.cliente_final && boleta && boleta.cliente) v.cliente_final = str(boleta.cliente, 160);
+  if (v.m3 == null && v.remision_ocr && v.remision_ocr.m3 != null) v.m3 = v.remision_ocr.m3;
+  if (!v.remision_no && v.remision_ocr && v.remision_ocr.folio) v.remision_no = v.remision_ocr.folio;
+  const alertas = D.compararDocs({ boleta, remision: v.remision_ocr, camion: truck && truck.unidad, fecha: v.fecha, cantidad: v.cantidad, unidad: v.unidad });
+  v.alertas = alertas.length ? alertas : null;
   return { v, tarifa };
 }
+const jsonOrNull = (x) => (x == null ? null : JSON.stringify(x));
 api.post('/viajes', async (req, res) => {
   const b = req.body || {};
   const { v, error, status } = await buildViaje(req, b, null);
@@ -579,10 +638,10 @@ api.post('/viajes', async (req, res) => {
   const ocr = b.ocr && typeof b.ocr === 'object' ? JSON.stringify(cleanOcr(b.ocr)) : null;
   const confirmar = !!b.confirmar;
   const [r] = await exec(`INSERT INTO nh_viajes (tenant_id,fecha,pedido_id,obra_id,tarifa_id,truck_id,driver_id,ticket_no,vale_no,cantidad,unidad,precio_unitario,importe,
-      ticket_file_id,vale_file_id,ocr,estado,notas,created_by,confirmed_by,confirmed_at)
+      ticket_file_id,vale_file_id,ocr,estado,notas,created_by,confirmed_by,confirmed_at,planta_id,cliente_final,remision_no,remision_file_id,remision_ocr,m3,alertas)
     VALUES (:t,:fecha,:pedido_id,:obra_id,:tarifa_id,:truck_id,:driver_id,:ticket_no,:vale_no,:cantidad,:unidad,:precio_unitario,:importe,
-      :ticket_file_id,:vale_file_id,:ocr,:estado,:notas,:u,:cb,:ca) RETURNING *`,
-    { ...v, t: req.tenant, ocr, estado: confirmar ? 'confirmado' : 'capturado', u: req.user.id, cb: confirmar ? req.user.id : null, ca: confirmar ? new Date() : null });
+      :ticket_file_id,:vale_file_id,:ocr,:estado,:notas,:u,:cb,:ca,:planta_id,:cliente_final,:remision_no,:remision_file_id,:remision_ocr,:m3,:alertas) RETURNING *`,
+    { ...v, remision_ocr: jsonOrNull(v.remision_ocr), alertas: jsonOrNull(v.alertas), t: req.tenant, ocr, estado: confirmar ? 'confirmado' : 'capturado', u: req.user.id, cb: confirmar ? req.user.id : null, ca: confirmar ? new Date() : null });
   audit(req, 'viaje_created', `${r[0].id} ${M.pesos(v.importe)}`);
   res.status(201).json(r[0]);
 });
@@ -594,7 +653,9 @@ api.patch('/viajes/:id', async (req, res) => {
   if (error) return res.status(status || 400).json({ error });
   const [r] = await exec(`UPDATE nh_viajes SET fecha=:fecha,pedido_id=:pedido_id,obra_id=:obra_id,tarifa_id=:tarifa_id,truck_id=:truck_id,driver_id=:driver_id,
     ticket_no=:ticket_no,vale_no=:vale_no,cantidad=:cantidad,unidad=:unidad,precio_unitario=:precio_unitario,importe=:importe,ticket_file_id=:ticket_file_id,
-    vale_file_id=:vale_file_id,notas=:notas WHERE id=:id AND tenant_id=:t AND estimacion_id IS NULL RETURNING *`, { ...v, id, t: req.tenant });
+    vale_file_id=:vale_file_id,notas=:notas,planta_id=:planta_id,cliente_final=:cliente_final,remision_no=:remision_no,remision_file_id=:remision_file_id,
+    remision_ocr=:remision_ocr,m3=:m3,alertas=:alertas WHERE id=:id AND tenant_id=:t AND estimacion_id IS NULL RETURNING *`,
+    { ...v, remision_ocr: jsonOrNull(v.remision_ocr), alertas: jsonOrNull(v.alertas), id, t: req.tenant });
   if (!r.length) return res.status(409).json({ error: 'en_estimacion' });
   audit(req, 'viaje_updated', id);
   res.json(r[0]);
@@ -711,6 +772,28 @@ api.post('/viajes/importar', importUpload.single('archivo'), async (req, res) =>
   res.json({ creados, rechazados: resultados.filter((r) => !r.ok).length, resultados });
 });
 
+/**
+ * Cruce con el Excel de viajes que manda el gerente de plantas: qué coincide, qué difiere (fecha, toneladas, camión),
+ * qué trae la planta que NeoHaul no tiene y qué tiene NeoHaul que la planta no trae. No escribe nada.
+ */
+api.post('/viajes/cruce', importUpload.single('archivo'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'falta_archivo' });
+  const type = sniff(req.file.buffer), isText = !type && !req.file.buffer.slice(0, 4096).includes(0);
+  if (type !== 'application/zip' && !isText) return res.status(415).json({ error: 'usa_excel_o_csv' });
+  const parsed = await parseSheet(req.file.buffer);
+  if (parsed.error) return res.status(415).json({ error: parsed.error });
+  const pl = D.filasPlanta(parsed.rows);
+  if (pl.error) return res.status(400).json({ error: pl.error, ayuda: 'El archivo debe tener columnas Fecha, Boleta (o Ticket) y Toneladas.' });
+  if (!pl.filas.length) return res.status(400).json({ error: 'sin_viajes_en_archivo', errores: pl.errores });
+  const fechas = pl.filas.map((f) => f.fecha).sort();
+  const desde = fechas[0], hasta = fechas[fechas.length - 1];
+  if (M.sumarDias(desde, 62) < hasta) return res.status(400).json({ error: 'rango_muy_largo' });
+  const viajes = await sel(`${VIAJE_SQL} WHERE v.tenant_id=:t AND v.fecha BETWEEN :d AND :h ORDER BY v.fecha, v.id`, { t: req.tenant, d: desde, h: hasta });
+  const c = D.cruzarViajes(pl.filas, viajes);
+  audit(req, 'cruce_planta', `${desde} a ${hasta}: ${c.coinciden.length} iguales, ${c.diferencias.length} con diferencia, ${c.solo_planta.length} solo planta, ${c.solo_neohaul.length} solo NeoHaul`);
+  res.json({ desde, hasta, renglones: pl.filas.length, errores: pl.errores, ...c });
+});
+
 /* ── estimaciones ────────────────────────────────────────────────────── */
 api.get('/estimaciones', async (req, res) => {
   res.json(await sel(`SELECT e.*, o.nombre AS obra, o.ingeniero, o.ingeniero_tel, f.id AS factura_id, f.estado AS factura_estado
@@ -721,7 +804,7 @@ api.get('/estimaciones', async (req, res) => {
 /** Arma la estimación con los viajes CONFIRMADOS de la obra en el rango que aún no están en otra. */
 api.post('/estimaciones', async (req, res) => {
   const obra = intId(req.body && req.body.obra_id);
-  const desde = date(req.body && req.body.desde) || M.sumarDias(M.lunes(hoyMx()), -7);
+  const desde = date(req.body && req.body.desde) || M.sumarDias(await iniSem(req.tenant, hoyMx()), -7);
   const hasta = date(req.body && req.body.hasta) || M.sumarDias(desde, 6);
   if (hasta < desde) return res.status(400).json({ error: 'rango_invalido' });
   if (!obra || !(await own('nh_obras', obra, req.tenant))) return res.status(404).json({ error: 'not_found' });
@@ -868,6 +951,7 @@ api.patch('/facturas/:id', async (req, res) => {
 api.get('/gastos', async (req, res) => {
   const where = ['g.tenant_id=:t'], r = { t: req.tenant };
   if (['pendiente', 'programado', 'pagado'].includes(req.query.estado)) { where.push('g.estado=:e'); r.e = req.query.estado; }
+  if (['credito', 'caja_chica'].includes(req.query.pago)) { where.push('g.pago=:pg'); r.pg = req.query.pago; }
   const rows = await sel(`SELECT g.*, k.unidad AS camion, o.nombre AS obra,
     (SELECT COUNT(*)::int FROM nh_diesel_cargas c WHERE c.tenant_id=g.tenant_id AND c.gasto_id=g.id) AS cargas,
     (SELECT COUNT(*)::int FROM nh_diesel_cargas c WHERE c.tenant_id=g.tenant_id AND c.gasto_id=g.id AND c.truck_id IS NULL) AS cargas_sin_camion FROM nh_gastos g LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id
@@ -892,9 +976,13 @@ api.post('/gastos', async (req, res) => {
   for (const [k, fn] of Object.entries(GASTO_FIELDS)) if (k in b) { const v = fn(b[k]); if (v !== undefined) g[k] = v; }
   const total = moneyIn(b.total);
   if (!g.fecha || !g.proveedor || total == null || total <= 0) return res.status(400).json({ error: 'faltan_datos' });
-  const saldo = b.saldo != null && b.saldo !== '' ? moneyIn(b.saldo) : total;
+  const cajaChica = b.pago === 'caja_chica';
+  let saldo = b.saldo != null && b.saldo !== '' ? moneyIn(b.saldo) : total;
   if (saldo == null || saldo > total) return res.status(400).json({ error: 'saldo_invalido' });
   if (!(await gastoRefs(req, g))) return res.status(404).json({ error: 'not_found' });
+  // Caja chica: se paga de contado, así que nace pagado y nunca entra al PPS. Debe decir a qué camión u obra va.
+  if (cajaChica && !g.truck_id && !g.obra_id) return res.status(400).json({ error: 'caja_chica_sin_destino' });
+  if (cajaChica) { saldo = 0; Object.assign(g, { pago: 'caja_chica', estado: 'pagado', fecha_pago: g.fecha }); }
   const row = { categoria: 'otros', ...g, total, saldo };
   const cols = Object.keys(row);
   const [r] = await exec(`INSERT INTO nh_gastos (tenant_id,created_by,${cols.join(',')}) VALUES (:tenant_id,:created_by,${cols.map((c) => ':' + c).join(',')}) RETURNING *`,
@@ -912,10 +1000,14 @@ api.patch('/gastos/:id', async (req, res) => {
     return res.status(409).json({ error: 'ya_repartido' }); // contarlo en un camión y además repartido lo duplicaría en el tablero
   }
   if (g.truck_id && (await one('SELECT id FROM nh_diesel_cargas WHERE gasto_id=:g AND tenant_id=:t LIMIT 1', { g: id, t: req.tenant }))) return res.status(409).json({ error: 'tiene_cargas' });
+  // Programar o marcar pagado es la decisión del jueves: solo quien autoriza el PPS (director, administrador, soporte).
+  if (['programado', 'pagado'].includes(b.estado) && !canAdmin(req)) return res.status(403).json({ error: 'solo_director' });
   if (b.estado === 'programado') {
+    if (prev.pago === 'caja_chica') return res.status(409).json({ error: 'es_caja_chica' });
+    if (dieselSinAutorizar(prev)) return res.status(409).json({ error: 'diesel_sin_autorizar' });
     const monto = b.monto_propuesto != null ? moneyIn(b.monto_propuesto) : Number(prev.saldo);
     if (monto == null || monto <= 0 || monto > Number(prev.saldo)) return res.status(400).json({ error: 'monto_invalido' });
-    Object.assign(g, { estado: 'programado', monto_propuesto: monto, semana_pago: M.lunes(date(b.semana_pago) || hoyMx()) });
+    Object.assign(g, { estado: 'programado', monto_propuesto: monto, semana_pago: await iniSem(req.tenant, date(b.semana_pago) || hoyMx()) });
   } else if (b.estado === 'pagado') {
     const pagado = prev.monto_propuesto != null ? Number(prev.monto_propuesto) : Number(prev.saldo);
     const saldo = M.fromCents(M.toCents(prev.saldo) - M.toCents(pagado));
@@ -926,6 +1018,99 @@ api.patch('/gastos/:id', async (req, res) => {
   audit(req, 'gasto_updated', id);
   res.json(r[0]);
 });
+/** La factura de diésel que llega de la gasolinera (CFDI) se autoriza el lunes antes de poder programarse. */
+const dieselSinAutorizar = (g) => g.categoria === 'diesel' && g.origen === 'cfdi' && !g.autorizado_at;
+api.post('/gastos/:id/autorizar', adminOnly, async (req, res) => {
+  const id = intId(req.params.id), g = id && (await own('nh_gastos', id, req.tenant));
+  if (!g) return res.status(404).json({ error: 'not_found' });
+  const quitar = !!(req.body && req.body.quitar);
+  if (quitar && g.estado === 'programado') return res.status(409).json({ error: 'ya_programado' });
+  const [r] = await exec(`UPDATE nh_gastos SET autorizado_at=${quitar ? 'NULL' : 'NOW()'}, autorizado_por=:u WHERE id=:id AND tenant_id=:t RETURNING *`,
+    { u: quitar ? null : req.user.id, id, t: req.tenant });
+  audit(req, quitar ? 'gasto_desautorizado' : 'gasto_autorizado', `${id} ${g.proveedor} ${M.pesos(g.total)}`);
+  res.json(r[0]);
+});
+
+/* ── caja chica: fondo, reposiciones y gastos de contado por camión u obra ── */
+api.get('/caja-chica', async (req, res) => {
+  const desde = date(req.query.desde) || M.sumarDias(hoyMx(), -30), hasta = date(req.query.hasta) || hoyMx();
+  const tot = await one(`SELECT (SELECT COALESCE(SUM(monto),0) FROM nh_caja_chica WHERE tenant_id=:t) AS repuesto,
+    (SELECT COALESCE(SUM(total),0) FROM nh_gastos WHERE tenant_id=:t AND pago='caja_chica') AS gastado`, { t: req.tenant });
+  const movs = await sel(`SELECT 'reposicion' AS tipo, c.id, c.fecha, c.monto, c.nota AS concepto, NULL AS categoria, NULL AS camion, NULL AS obra, NULL::int AS file_id
+      FROM nh_caja_chica c WHERE c.tenant_id=:t AND c.fecha BETWEEN :d AND :h
+    UNION ALL SELECT 'gasto', g.id, g.fecha, -g.total, COALESCE(g.concepto, g.proveedor), g.categoria, k.unidad, o.nombre, g.file_id
+      FROM nh_gastos g LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id
+      WHERE g.tenant_id=:t AND g.pago='caja_chica' AND g.fecha BETWEEN :d AND :h
+    ORDER BY fecha DESC, id DESC LIMIT 400`, { t: req.tenant, d: desde, h: hasta });
+  const porCat = {};
+  movs.filter((m) => m.tipo === 'gasto').forEach((m) => { porCat[m.categoria] = M.fromCents((M.toCents(porCat[m.categoria]) || 0) - M.toCents(m.monto)); });
+  res.json({ desde, hasta, saldo: M.fromCents(M.toCents(tot.repuesto) - M.toCents(tot.gastado)), repuesto: Number(tot.repuesto), gastado: Number(tot.gastado),
+    movimientos: movs.map((m) => ({ ...m, monto: Number(m.monto) })), por_categoria: porCat });
+});
+api.post('/caja-chica', async (req, res) => {
+  const b = req.body || {};
+  const fecha = date(b.fecha) || hoyMx(), monto = moneyIn(b.monto);
+  if (monto == null || monto <= 0 || monto > 1e6) return res.status(400).json({ error: 'monto_invalido' });
+  const [r] = await exec('INSERT INTO nh_caja_chica (tenant_id,fecha,monto,nota,created_by) VALUES (:t,:f,:m,:n,:u) RETURNING *',
+    { t: req.tenant, f: fecha, m: monto, n: strOrNull(b.nota, 300), u: req.user.id });
+  audit(req, 'caja_chica_reposicion', `${fecha} ${M.pesos(monto)}`);
+  res.status(201).json(r[0]);
+});
+
+/* ── la decisión del jueves: saldo en banco, propuesta y remanente ───── */
+async function decisionDe(tenant, semana) {
+  const hoy = hoyMx();
+  const dp = await one('SELECT disponible, nota, updated_at FROM nh_pps_semana WHERE tenant_id=:t AND semana=:s', { t: tenant, s: semana });
+  const filas = await sel(`SELECT g.id, g.fecha, g.proveedor, g.folio, g.concepto, g.categoria, g.total, g.saldo, g.estado, g.semana_pago, g.monto_propuesto, g.prioridad,
+      g.explicacion, g.cc, g.origen, g.autorizado_at, g.orden_pps, k.unidad AS camion, o.nombre AS obra
+    FROM nh_gastos g LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id
+    WHERE g.tenant_id=:t AND g.estado<>'pagado' AND g.saldo>0 AND g.pago<>'caja_chica'
+    ORDER BY CASE g.prioridad WHEN 'alta' THEN 0 WHEN 'media' THEN 1 WHEN 'baja' THEN 2 ELSE 3 END, g.fecha, g.id`, { t: tenant });
+  let prop = 0, saldo = 0, ant = 0, antN = 0, sinAut = 0;
+  const out = filas.map((g) => {
+    const enSemana = g.estado === 'programado' && String(g.semana_pago).slice(0, 10) === semana;
+    const monto = enSemana ? Number(g.monto_propuesto) : 0;
+    const decision = !enSemana ? 'no' : M.toCents(monto) < M.toCents(g.saldo) ? 'parcial' : 'si';
+    const diasF = A.diffDays(String(g.fecha).slice(0, 10), hoy);
+    prop += M.toCents(monto); saldo += M.toCents(g.saldo);
+    if (diasF > 90) { ant += M.toCents(g.saldo); antN++; }
+    const sa = dieselSinAutorizar(g); if (sa) sinAut++;
+    return { ...g, total: Number(g.total), saldo: Number(g.saldo), monto, decision, dias: diasF, otra_semana: g.estado === 'programado' && !enSemana, sin_autorizar: sa };
+  });
+  const disponible = dp && dp.disponible != null ? Number(dp.disponible) : null;
+  return { semana, hasta: M.sumarDias(semana, 6), numero: M.numeroSemana(semana), disponible, nota: dp ? dp.nota : null,
+    propuesta: M.fromCents(prop), remanente: disponible == null ? null : M.fromCents(M.toCents(disponible) - prop), saldo_total: M.fromCents(saldo),
+    antiguas: { n: antN, saldo: M.fromCents(ant) }, diesel_sin_autorizar: sinAut, filas: out };
+}
+api.get('/pps/decision', async (req, res) => res.json(await decisionDe(req.tenant, await iniSem(req.tenant, date(req.query.semana) || hoyMx()))));
+api.put('/pps/disponible', adminOnly, async (req, res) => {
+  const b = req.body || {}, semana = await iniSem(req.tenant, date(b.semana) || hoyMx());
+  const disp = b.disponible === '' || b.disponible == null ? null : num(b.disponible);
+  if (disp != null && (disp < -1e9 || disp > 1e9)) return res.status(400).json({ error: 'monto_invalido' });
+  await exec(`INSERT INTO nh_pps_semana (tenant_id,semana,disponible,nota,updated_by) VALUES (:t,:s,:d,:n,:u)
+    ON CONFLICT (tenant_id,semana) DO UPDATE SET disponible=EXCLUDED.disponible, nota=EXCLUDED.nota, updated_by=EXCLUDED.updated_by, updated_at=NOW()`,
+    { t: req.tenant, s: semana, d: disp == null ? null : Math.round(disp * 100) / 100, n: strOrNull(b.nota, 300), u: req.user.id });
+  audit(req, 'pps_disponible', `${semana} ${disp == null ? 'sin dato' : M.pesos(disp)}`);
+  res.json(await decisionDe(req.tenant, semana));
+});
+/** Sí (pagar el saldo completo), parcial (un abono) o no (se pospone). Solo quien autoriza el PPS. */
+api.post('/pps/decision', adminOnly, async (req, res) => {
+  const b = req.body || {}, semana = await iniSem(req.tenant, date(b.semana) || hoyMx());
+  const id = intId(b.gasto_id), g = id && (await own('nh_gastos', id, req.tenant));
+  if (!g) return res.status(404).json({ error: 'not_found' });
+  if (g.pago === 'caja_chica' || g.estado === 'pagado') return res.status(409).json({ error: 'transicion_invalida' });
+  if (b.decision === 'no') {
+    await exec("UPDATE nh_gastos SET estado='pendiente', monto_propuesto=NULL, semana_pago=NULL WHERE id=:id AND tenant_id=:t AND estado<>'pagado'", { id, t: req.tenant });
+  } else if (b.decision === 'si' || b.decision === 'parcial') {
+    if (dieselSinAutorizar(g)) return res.status(409).json({ error: 'diesel_sin_autorizar' });
+    const monto = b.decision === 'si' ? Number(g.saldo) : moneyIn(b.monto);
+    if (monto == null || monto <= 0 || M.toCents(monto) > M.toCents(g.saldo)) return res.status(400).json({ error: 'monto_invalido' });
+    await exec("UPDATE nh_gastos SET estado='programado', monto_propuesto=:m, semana_pago=:s WHERE id=:id AND tenant_id=:t AND estado<>'pagado'", { m: monto, s: semana, id, t: req.tenant });
+  } else return res.status(400).json({ error: 'decision_invalida' });
+  audit(req, 'pps_decision', `${semana} ${id} ${g.proveedor} ${b.decision}${b.decision === 'parcial' ? ' ' + M.pesos(b.monto) : ''}`);
+  res.json(await decisionDe(req.tenant, semana));
+});
+
 /** Reparte un gasto (normalmente la factura única del diésel) entre camiones por km. Reemplaza el reparto anterior. */
 api.put('/gastos/:id/reparto', async (req, res) => {
   const id = intId(req.params.id), g = id && (await own('nh_gastos', id, req.tenant));
@@ -1089,12 +1274,12 @@ api.post('/gastos/importar-pps', importUpload.single('archivo'), async (req, res
     const tr = trucks.filter((x) => ccKey(x.unidad) === k || (x.placas && D.placaKey(x.placas) === D.placaKey(cc)));
     return tr.length === 1 ? { truck_id: tr[0].id } : {};
   };
-  const semana = M.lunes(hoyMx());
+  const semana = await iniSem(req.tenant, hoyMx());
   let creadas = 0, actualizadas = 0, actuales = []; const enArchivo = new Set(), avisos = [];
   await db.transaction(async (tx) => {
     await lockImport(req, tx);
     // Leído con el candado tomado: dos cargas del PPS a la vez no duplican facturas.
-    actuales = await sel(`SELECT g.id,g.proveedor,g.folio,g.estado,g.origen,g.total,g.saldo,
+    actuales = await sel(`SELECT g.id,g.proveedor,g.folio,g.estado,g.origen,g.total,g.saldo,g.categoria,g.autorizado_at,
         EXISTS (SELECT 1 FROM nh_diesel_cargas c WHERE c.tenant_id=g.tenant_id AND c.gasto_id=g.id)
         OR EXISTS (SELECT 1 FROM nh_gasto_reparto r WHERE r.tenant_id=g.tenant_id AND r.gasto_id=g.id) AS detallado
       FROM nh_gastos g WHERE g.tenant_id=:t`, { t: req.tenant }, tx);
@@ -1116,7 +1301,9 @@ api.post('/gastos/importar-pps', importUpload.single('archivo'), async (req, res
         let total = f.total;
         if (cent(f.total) !== cent(prev.total) && prev.detallado) { avisos.push({ renglon: f.renglon, folio: f.folio, aviso: 'total_distinto_con_cargas' }); total = Number(prev.total); }
         if (cent(saldo) > cent(total)) saldo = total;
-        const estado = cent(saldo) === 0 ? 'pagado' : prop ? 'programado' : null;
+        const sinAut = prev.origen === 'cfdi' && prev.categoria === 'diesel' && !prev.autorizado_at;
+        if (prop && sinAut) avisos.push({ renglon: f.renglon, folio: f.folio, aviso: 'diesel_sin_autorizar' });
+        const estado = cent(saldo) === 0 ? 'pagado' : prop && !sinAut ? 'programado' : null;
         await exec(`UPDATE nh_gastos SET fecha=:fecha, total=:total, saldo=:saldo, empresa=:emp, cc=:cc, desc_cc=:dcc, explicacion=COALESCE(:ex,explicacion), orden_pps=:ord,
             prioridad=COALESCE(:pri,prioridad), origen=COALESCE(origen,'pps'),
             estado=COALESCE(:st::text, estado),
@@ -1146,15 +1333,10 @@ api.post('/gastos/importar-pps', importUpload.single('archivo'), async (req, res
   audit(req, 'pps_importado', `${creadas} nuevas ${actualizadas} actualizadas ${pps.errores.length} rechazadas`);
   res.json({ creadas, actualizadas, rechazadas: pps.errores, avisos, resumen: pps.resumen, control: pps.control, no_vienen: noVienen });
 });
-function isoSemana(f) {
-  const d = new Date(f + 'T00:00:00Z'); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day + 3);
-  const y1 = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
-  return 1 + Math.round(((d - y1) / 86400000 - 3 + ((y1.getUTCDay() + 6) % 7)) / 7);
-}
 api.get('/gastos/pps.xlsx', async (req, res) => {
-  const semana = M.lunes(date(req.query.semana) || hoyMx());
+  const semana = await iniSem(req.tenant, date(req.query.semana) || hoyMx());
   const gs = await sel(`SELECT g.*, k.unidad AS camion, o.clave AS obra_clave, o.nombre AS obra FROM nh_gastos g LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id
-    LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id WHERE g.tenant_id=:t AND g.estado<>'pagado' AND g.saldo>0
+    LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id WHERE g.tenant_id=:t AND g.estado<>'pagado' AND g.saldo>0 AND g.pago<>'caja_chica'
     ORDER BY g.orden_pps NULLS LAST, g.fecha, g.id`, { t: req.tenant });
   const serial = (f) => Math.round((Date.parse(String(f).slice(0, 10) + 'T00:00:00Z') / 86400000) + 25569);
   const filas = gs.map((g, i) => {
@@ -1174,68 +1356,87 @@ api.get('/gastos/pps.xlsx', async (req, res) => {
   const [y, m, d] = semana.split('-');
   audit(req, 'pps_exportado', `${semana} ${filas.length}`);
   res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'Content-Disposition': `attachment; filename="PPS S${isoSemana(semana)} NEOHAUL ${d}-${m}-${y.slice(2)}.xlsx"` });
+    'Content-Disposition': `attachment; filename="PPS S${M.numeroSemana(semana)} NEOHAUL ${d}-${m}-${y.slice(2)}.xlsx"` });
   res.send(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
 });
 
 /* ── nómina semanal ──────────────────────────────────────────────────── */
 // Parámetros de la nómina por empresa (Ajustes > Choferes y nómina). Sin configurar = las reglas que dio NeoHaul.
-const NOMINA_DEF = Object.freeze({ comision_pct: 8, comision_min: 8, comision_max: 10, bono_puntualidad: 0, descontar_faltas: false, dias_base: 7 });
+const NOMINA_DEF = Object.freeze({ comision_pct: 8, comision_min: 8, comision_max: 10, bono_puntualidad: 0, bono_asistencia: 0, descontar_faltas: false, dias_base: 7 });
 function nominaCfg(raw) {
   const c = { ...NOMINA_DEF, ...(raw && typeof raw === 'object' ? raw : {}) };
   const n = (v, d, lo, hi) => { const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? x : d; };
   c.comision_min = n(c.comision_min, 8, 0, 15); c.comision_max = n(c.comision_max, 10, c.comision_min, 15);
   c.comision_pct = Math.min(c.comision_max, Math.max(c.comision_min, n(c.comision_pct, 8, 0, 15)));
-  c.bono_puntualidad = n(c.bono_puntualidad, 0, 0, 20000); c.dias_base = n(c.dias_base, 7, 5, 7); c.descontar_faltas = !!c.descontar_faltas;
+  c.bono_puntualidad = n(c.bono_puntualidad, 0, 0, 20000); c.bono_asistencia = n(c.bono_asistencia, 0, 0, 20000); c.dias_base = n(c.dias_base, 7, 5, 7); c.descontar_faltas = !!c.descontar_faltas;
   return c;
 }
 async function nominaCfgDe(tenant) { const t = await one('SELECT nomina FROM nh_tenants WHERE id=:t', { t: tenant }); return nominaCfg(t && t.nomina); }
-/** Descuento por faltas y bono de puntualidad, en pesos, con las reglas de la empresa. */
+/**
+ * Descuento por faltas y premios, en pesos, con las reglas de la empresa.
+ * Premio de asistencia: la semana sin faltas. Premio de puntualidad: sin faltas y sin retardos.
+ */
 function ajustesNomina(cfg, dias, salario) {
-  const faltas = Object.values(dias || {}).filter((v) => v === 'falto').length;
+  const vals = Object.values(dias || {});
+  const faltas = vals.filter((v) => v === 'falto').length, retardos = vals.filter((v) => v === 'retardo').length;
   const descuento = cfg.descontar_faltas && salario ? M.fromCents(Math.round((M.toCents(salario) / cfg.dias_base) * faltas)) : 0;
-  const bono = cfg.bono_puntualidad && !faltas ? cfg.bono_puntualidad : 0;
-  return { faltas, descuento, bono_puntualidad: bono };
+  const bono = cfg.bono_puntualidad && !faltas && !retardos ? cfg.bono_puntualidad : 0;
+  const asist = cfg.bono_asistencia && !faltas ? cfg.bono_asistencia : 0;
+  return { faltas, retardos, descuento, bono_puntualidad: bono, bono_asistencia: asist };
 }
+/** Día de la semana (lun…dom) de una fecha. */
+const diaClave = (f) => DIAS[(new Date(String(f).slice(0, 10) + 'T00:00:00Z').getUTCDay() + 6) % 7];
 api.get('/nomina/config', async (req, res) => res.json({ config: await nominaCfgDe(req.tenant), defaults: NOMINA_DEF }));
 api.put('/nomina/config', async (req, res) => {
   if (!canAdmin(req)) return res.status(403).json({ error: 'solo_director' });
   const b = req.body || {};
   const mn = num(b.comision_min), mx = num(b.comision_max), pc = num(b.comision_pct), bp = b.bono_puntualidad === '' ? 0 : num(b.bono_puntualidad), db = num(b.dias_base);
+  const ba = b.bono_asistencia === '' || b.bono_asistencia == null ? 0 : num(b.bono_asistencia);
+  if (ba == null || ba < 0 || ba > 20000) return res.status(400).json({ error: 'monto_fuera_de_rango' });
   if ([mn, mx, pc].some((x) => x == null || x < 0 || x > 15) || mn > mx || pc < mn || pc > mx) return res.status(400).json({ error: 'comision_fuera_de_rango' });
   if (bp == null || bp < 0 || bp > 20000 || ![5, 6, 7].includes(db)) return res.status(400).json({ error: 'monto_fuera_de_rango' });
-  const cfg = nominaCfg({ comision_min: mn, comision_max: mx, comision_pct: pc, bono_puntualidad: bp, descontar_faltas: !!b.descontar_faltas, dias_base: db });
+  const cfg = nominaCfg({ comision_min: mn, comision_max: mx, comision_pct: pc, bono_puntualidad: bp, bono_asistencia: ba, descontar_faltas: !!b.descontar_faltas, dias_base: db });
   await exec('UPDATE nh_tenants SET nomina=:c WHERE id=:t', { c: JSON.stringify(cfg), t: req.tenant });
-  audit(req, 'nomina_config', `comisión ${cfg.comision_pct}% (${cfg.comision_min}-${cfg.comision_max}) · puntualidad ${M.pesos(cfg.bono_puntualidad)} · faltas ${cfg.descontar_faltas ? 'sí, /' + cfg.dias_base : 'no'}`);
+  audit(req, 'nomina_config', `comisión ${cfg.comision_pct}% (${cfg.comision_min}-${cfg.comision_max}) · puntualidad ${M.pesos(cfg.bono_puntualidad)} · asistencia ${M.pesos(cfg.bono_asistencia)} · faltas ${cfg.descontar_faltas ? 'sí, /' + cfg.dias_base : 'no'}`);
   res.json({ config: cfg });
 });
+// Un viaje que ya entró en la nómina CERRADA de otra semana (por ejemplo, antes de cambiar el día de inicio) no se paga dos veces.
+const YA_PAGADO = `NOT EXISTS (SELECT 1 FROM nh_nomina n WHERE n.tenant_id=v.tenant_id AND n.driver_id=v.driver_id AND n.cerrada AND n.semana <> :d
+  AND v.fecha BETWEEN n.semana AND n.semana + 6)`;
 async function nominaSemana(req, semana) {
   const hasta = M.sumarDias(semana, 6), cfg = await nominaCfgDe(req.tenant);
   // Personal de NeoHaul que trabajó en algún día de la semana: dado de alta antes del domingo y sin baja antes del lunes.
   const staff = await sel(`SELECT * FROM nh_drivers WHERE tenant_id=:t AND empresa='NeoHaul'
     AND (active OR fecha_baja >= :s) AND (fecha_ingreso IS NULL OR fecha_ingreso <= :h) AND (fecha_baja IS NULL OR fecha_baja >= :s) ORDER BY puesto, nombre`, { t: req.tenant, s: semana, h: hasta });
   const rows = await sel('SELECT * FROM nh_nomina WHERE tenant_id=:t AND semana=:s', { t: req.tenant, s: semana });
-  const bases = await sel(`SELECT driver_id, SUM(importe) AS base, COUNT(*)::int AS viajes FROM nh_viajes WHERE tenant_id=:t AND estado='confirmado'
-    AND fecha BETWEEN :d AND :h AND driver_id IS NOT NULL GROUP BY driver_id`, { t: req.tenant, d: semana, h: hasta });
+  const bases = await sel(`SELECT driver_id, SUM(importe) AS base, COUNT(*)::int AS viajes FROM nh_viajes v WHERE tenant_id=:t AND estado='confirmado'
+    AND fecha BETWEEN :d AND :h AND driver_id IS NOT NULL AND ${YA_PAGADO} GROUP BY driver_id`, { t: req.tenant, d: semana, h: hasta });
+  // Asistencia propuesta: el chofer que tuvo un viaje ese día cuenta como asistido. Andrés corrige (retardos, faltas, descansos).
+  const conViaje = await sel(`SELECT DISTINCT driver_id, fecha FROM nh_viajes WHERE tenant_id=:t AND fecha BETWEEN :d AND :h AND driver_id IS NOT NULL`, { t: req.tenant, d: semana, h: hasta });
   return staff.map((d) => {
     const r = rows.find((x) => x.driver_id === d.id);
     const b = bases.find((x) => x.driver_id === d.id);
     const base = b ? Number(b.base) : 0;
     if (r) return { ...r, nombre: d.nombre, puesto: d.puesto, viajes: b ? b.viajes : 0, base_actual: base, fecha_baja: d.fecha_baja };
     const pct = d.comision_pct != null ? Number(d.comision_pct) : cfg.comision_pct;
-    const com = d.puesto === 'chofer' ? M.comision(base, pct) : 0, aj = ajustesNomina(cfg, {}, d.salario_semanal);
-    return { driver_id: d.id, nombre: d.nombre, puesto: d.puesto, semana, dias: {}, salario: d.salario_semanal, bonos: 0, comision_pct: pct,
+    const dias = {};
+    conViaje.filter((x) => x.driver_id === d.id).forEach((x) => { dias[diaClave(x.fecha)] = 'asistio'; });
+    const com = d.puesto === 'chofer' ? M.comision(base, pct) : 0, aj = ajustesNomina(cfg, dias, d.salario_semanal);
+    return { driver_id: d.id, nombre: d.nombre, puesto: d.puesto, semana, dias, dias_de_viajes: Object.keys(dias).length, salario: d.salario_semanal, bonos: 0, comision_pct: pct,
       base_comision: base, comision: com, viajes: b ? b.viajes : 0, base_actual: base, cerrada: false, nuevo: true, fecha_baja: d.fecha_baja,
-      descuento: aj.descuento, bono_puntualidad: aj.bono_puntualidad, total: M.fromCents(M.toCents(M.sum([d.salario_semanal || 0, com, aj.bono_puntualidad])) - M.toCents(aj.descuento)) };
+      descuento: aj.descuento, bono_puntualidad: aj.bono_puntualidad, bono_asistencia: aj.bono_asistencia,
+      total: M.fromCents(M.toCents(M.sum([d.salario_semanal || 0, com, aj.bono_puntualidad, aj.bono_asistencia])) - M.toCents(aj.descuento)) };
   });
 }
 api.get('/nomina', async (req, res) => {
-  const semana = M.lunes(date(req.query.semana) || hoyMx());
-  res.json({ semana, hasta: M.sumarDias(semana, 6), config: await nominaCfgDe(req.tenant), filas: await nominaSemana(req, semana) });
+  const semana = await iniSem(req.tenant, date(req.query.semana) || hoyMx());
+  const comp = await one('SELECT COALESCE(SUM(monto),0) AS s, COUNT(*)::int AS n FROM nh_nomina_comp WHERE tenant_id=:t AND semana=:s', { t: req.tenant, s: semana });
+  res.json({ semana, hasta: M.sumarDias(semana, 6), numero: M.numeroSemana(semana), dow: await semanaDow(req.tenant), config: await nominaCfgDe(req.tenant),
+    filas: await nominaSemana(req, semana), componentes: { n: comp.n, total: Number(comp.s) } });
 });
 api.put('/nomina', async (req, res) => {
   const b = req.body || {};
-  const semana = M.lunes(date(b.semana)), driver = intId(b.driver_id);
+  const semana = await iniSem(req.tenant, date(b.semana)), driver = intId(b.driver_id);
   const d = driver && (await own('nh_drivers', driver, req.tenant));
   if (!semana || !d) return res.status(404).json({ error: 'not_found' });
   const prev = await one('SELECT * FROM nh_nomina WHERE tenant_id=:t AND driver_id=:d AND semana=:s', { t: req.tenant, d: driver, s: semana });
@@ -1248,27 +1449,80 @@ api.put('/nomina', async (req, res) => {
   const salario = b.salario === '' || b.salario == null ? null : moneyIn(b.salario);
   const bonos = moneyIn(b.bonos) || 0;
   if (bonos > 50000 || (salario != null && salario > 100000)) return res.status(400).json({ error: 'monto_fuera_de_rango' });
-  const [[base]] = await exec(`SELECT COALESCE(SUM(importe),0) AS s FROM nh_viajes WHERE tenant_id=:t AND driver_id=:d AND estado='confirmado' AND fecha BETWEEN :a AND :z`,
+  const [[base]] = await exec(`SELECT COALESCE(SUM(importe),0) AS s FROM nh_viajes v WHERE tenant_id=:t AND driver_id=:d AND estado='confirmado' AND fecha BETWEEN :a AND :z
+    AND ${YA_PAGADO.replace(/:d\b/g, ':a')}`,
     { t: req.tenant, d: driver, a: semana, z: M.sumarDias(semana, 6) });
   const comision = d.puesto === 'chofer' ? M.comision(base.s, pct) : 0;
   const aj = ajustesNomina(cfg, dias, salario);
-  const total = M.fromCents(M.toCents(M.sum([salario || 0, bonos, comision, aj.bono_puntualidad])) - M.toCents(aj.descuento));
-  const [r] = await exec(`INSERT INTO nh_nomina (tenant_id,driver_id,semana,dias,salario,bonos,bonos_nota,comision_pct,base_comision,comision,descuento,bono_puntualidad,total)
-    VALUES (:t,:d,:s,:dias,:sal,:bon,:bn,:pct,:base,:com,:desc,:bp,:tot)
+  const total = M.fromCents(M.toCents(M.sum([salario || 0, bonos, comision, aj.bono_puntualidad, aj.bono_asistencia])) - M.toCents(aj.descuento));
+  const [r] = await exec(`INSERT INTO nh_nomina (tenant_id,driver_id,semana,dias,salario,bonos,bonos_nota,comision_pct,base_comision,comision,descuento,bono_puntualidad,bono_asistencia,total)
+    VALUES (:t,:d,:s,:dias,:sal,:bon,:bn,:pct,:base,:com,:desc,:bp,:ba,:tot)
     ON CONFLICT (tenant_id,driver_id,semana) DO UPDATE SET dias=EXCLUDED.dias, salario=EXCLUDED.salario, bonos=EXCLUDED.bonos, bonos_nota=EXCLUDED.bonos_nota,
       comision_pct=EXCLUDED.comision_pct, base_comision=EXCLUDED.base_comision, comision=EXCLUDED.comision, descuento=EXCLUDED.descuento,
-      bono_puntualidad=EXCLUDED.bono_puntualidad, total=EXCLUDED.total RETURNING *`,
+      bono_puntualidad=EXCLUDED.bono_puntualidad, bono_asistencia=EXCLUDED.bono_asistencia, total=EXCLUDED.total RETURNING *`,
     { t: req.tenant, d: driver, s: semana, dias: JSON.stringify(dias), sal: salario, bon: bonos, bn: strOrNull(b.bonos_nota, 200), pct, base: Number(base.s), com: comision,
-      desc: aj.descuento, bp: aj.bono_puntualidad, tot: total });
-  audit(req, 'nomina_guardada', `${d.nombre} ${semana} salario ${M.pesos(salario || 0)} bonos ${M.pesos(bonos)} comision ${pct}% faltas ${aj.faltas} descuento ${M.pesos(aj.descuento)} total ${M.pesos(total)}`);
+      desc: aj.descuento, bp: aj.bono_puntualidad, ba: aj.bono_asistencia, tot: total });
+  audit(req, 'nomina_guardada', `${d.nombre} ${semana} salario ${M.pesos(salario || 0)} bonos ${M.pesos(bonos)} comision ${pct}% faltas ${aj.faltas} retardos ${aj.retardos} descuento ${M.pesos(aj.descuento)} total ${M.pesos(total)}`);
   res.json(r[0]);
 });
 api.post('/nomina/cerrar', async (req, res) => {
-  const semana = M.lunes(date(req.body && req.body.semana));
+  const semana = await iniSem(req.tenant, date(req.body && req.body.semana));
   if (!semana) return res.status(400).json({ error: 'semana_invalida' });
   const [r] = await exec('UPDATE nh_nomina SET cerrada=TRUE WHERE tenant_id=:t AND semana=:s AND NOT cerrada RETURNING id', { t: req.tenant, s: semana });
   audit(req, 'nomina_cerrada', `${semana} ${r.length}`);
   res.json({ cerradas: r.length });
+});
+
+/* Nómina por componentes: cada empresa de servicios que factura una parte de la nómina (semanal, catorcenal, directa). */
+const PERIODICIDAD = ['semanal', 'catorcenal', 'directa'];
+api.get('/nomina/componentes', async (req, res) => {
+  const semana = await iniSem(req.tenant, date(req.query.semana) || hoyMx());
+  const filas = await sel(`SELECT c.*, g.proveedor AS gasto_proveedor, g.folio AS gasto_folio, g.estado AS gasto_estado FROM nh_nomina_comp c
+    LEFT JOIN nh_gastos g ON g.id=c.gasto_id AND g.tenant_id=c.tenant_id WHERE c.tenant_id=:t AND c.semana=:s ORDER BY c.id`, { t: req.tenant, s: semana });
+  // Para no teclear de nuevo: las empresas de la última semana que tuvo componentes.
+  const prev = await one('SELECT MAX(semana) AS s FROM nh_nomina_comp WHERE tenant_id=:t AND semana < :s', { t: req.tenant, s: semana });
+  const anteriores = prev && prev.s ? await sel('SELECT empresa, concepto, periodicidad, monto FROM nh_nomina_comp WHERE tenant_id=:t AND semana=:p ORDER BY id', { t: req.tenant, p: prev.s }) : [];
+  const facturas = await sel(`SELECT id, proveedor, folio, fecha, total, saldo, estado FROM nh_gastos WHERE tenant_id=:t AND categoria='nomina' AND estado<>'pagado'
+    ORDER BY fecha DESC LIMIT 60`, { t: req.tenant });
+  res.json({ semana, hasta: M.sumarDias(semana, 6), numero: M.numeroSemana(semana), filas, total: M.sum(filas.map((f) => f.monto)),
+    anteriores: anteriores.map((a) => ({ ...a, monto: Number(a.monto) })), facturas });
+});
+api.post('/nomina/componentes', async (req, res) => {
+  const b = req.body || {};
+  const semana = await iniSem(req.tenant, date(b.semana)), empresa = str(b.empresa, 200), monto = moneyIn(b.monto);
+  const per = PERIODICIDAD.includes(b.periodicidad) ? b.periodicidad : 'semanal', gasto = b.gasto_id ? intId(b.gasto_id) : null;
+  if (!semana || !empresa || monto == null || monto <= 0 || monto > 5e6) return res.status(400).json({ error: 'faltan_datos' });
+  if (gasto && !(await own('nh_gastos', gasto, req.tenant))) return res.status(404).json({ error: 'not_found' });
+  const [r] = await exec(`INSERT INTO nh_nomina_comp (tenant_id,semana,empresa,concepto,periodicidad,monto,gasto_id,created_by) VALUES (:t,:s,:e,:c,:p,:m,:g,:u) RETURNING *`,
+    { t: req.tenant, s: semana, e: empresa, c: strOrNull(b.concepto, 200), p: per, m: monto, g: gasto, u: req.user.id });
+  audit(req, 'nomina_componente', `${semana} ${empresa} ${M.pesos(monto)}`);
+  res.status(201).json(r[0]);
+});
+api.delete('/nomina/componentes/:id', async (req, res) => {
+  const id = intId(req.params.id);
+  if (!id || !(await own('nh_nomina_comp', id, req.tenant))) return res.status(404).json({ error: 'not_found' });
+  await exec('DELETE FROM nh_nomina_comp WHERE id=:id AND tenant_id=:t', { id, t: req.tenant });
+  audit(req, 'nomina_componente_borrado', id);
+  res.json({ ok: true });
+});
+
+/* Semana operativa de la empresa (Ajustes). NeoHaul: jueves a miércoles. */
+api.get('/ajustes/semana', async (req, res) => res.json({ semana_inicio: await semanaDow(req.tenant), dias: DOW_NOMBRE }));
+api.put('/ajustes/semana', adminOnly, async (req, res) => {
+  const d = Number(req.body && req.body.semana_inicio);
+  if (!Number.isInteger(d) || d < 0 || d > 6) return res.status(400).json({ error: 'dia_invalido' });
+  // Los pagos programados y el saldo del jueves se guardan con el inicio de su semana: al cambiar el día se mueven a la semana nueva que contiene esa fecha.
+  await db.transaction(async (tx) => {
+    await exec('UPDATE nh_tenants SET semana_inicio=:d WHERE id=:t', { d, t: req.tenant }, tx);
+    const sps = await sel("SELECT DISTINCT semana_pago AS s FROM nh_gastos WHERE tenant_id=:t AND estado='programado' AND semana_pago IS NOT NULL", { t: req.tenant }, tx);
+    for (const r of sps) { const f = String(r.s).slice(0, 10), n = M.inicioSemana(f, d); if (n !== f) await exec("UPDATE nh_gastos SET semana_pago=:n WHERE tenant_id=:t AND estado='programado' AND semana_pago=:f", { n, f, t: req.tenant }, tx); }
+    const pss = await sel('SELECT id, semana FROM nh_pps_semana WHERE tenant_id=:t', { t: req.tenant }, tx);
+    for (const r of pss) { const f = String(r.semana).slice(0, 10), n = M.inicioSemana(f, d);
+      if (n !== f) await exec('UPDATE nh_pps_semana SET semana=:n WHERE id=:id AND tenant_id=:t AND NOT EXISTS (SELECT 1 FROM nh_pps_semana x WHERE x.tenant_id=:t AND x.semana=:n)', { n, id: r.id, t: req.tenant }, tx); }
+  });
+  semCache.delete(req.tenant);
+  audit(req, 'semana_inicio', DOW_NOMBRE[d]);
+  res.json({ semana_inicio: d });
 });
 
 /* ── taller ──────────────────────────────────────────────────────────── */
@@ -1320,7 +1574,7 @@ api.patch('/taller/:id', async (req, res) => {
 api.get('/tablero', async (req, res) => res.json(await tableroDe(req.tenant, date(req.query.desde))));
 /** El tablero semanal. Lo usan la pantalla y Dalia (mismos números). */
 async function tableroDe(tenant, fecha) {
-  const desde = M.lunes(fecha || hoyMx()), hasta = M.sumarDias(desde, 6);
+  const desde = await iniSem(tenant, fecha || hoyMx()), hasta = M.sumarDias(desde, 6);
   const r = { t: tenant, d: desde, h: hasta };
   const q1 = async (sql) => (await one(sql, r)) || {};
   const viajes = await q1("SELECT COUNT(*)::int AS n, COALESCE(SUM(importe),0) AS s, COUNT(*) FILTER (WHERE estado='capturado')::int AS sin_confirmar FROM nh_viajes WHERE tenant_id=:t AND fecha BETWEEN :d AND :h");
@@ -1349,6 +1603,42 @@ async function tableroDe(tenant, fecha) {
       COALESCE((SELECT SUM(c.litros) FROM nh_diesel_cargas c JOIN nh_gastos g ON g.id=c.gasto_id AND g.tenant_id=c.tenant_id
         WHERE c.tenant_id=:t AND c.truck_id=k.id AND COALESCE(c.fecha,g.fecha) BETWEEN :d AND :h),0) AS litros
     FROM nh_trucks k WHERE k.tenant_id=:t AND k.propio AND k.active ORDER BY k.unidad`, r);
+  // Lo que pasa con HTR: lo que nos debe (en cada etapa) contra lo que le debemos, y cuántos días financia NeoHaul el flete.
+  const htrIds = (await sel("SELECT id FROM nh_clients WHERE tenant_id=:t AND nombre ILIKE '%HTR%'", r)).map((x) => x.id);
+  let htr = null;
+  if (htrIds.length) {
+    const hq = async (sql) => (await one(sql, { ...r, c: htrIds })) || {};
+    const sinConf = await hq(`SELECT COALESCE(SUM(v.importe),0) AS s, COUNT(*)::int AS n FROM nh_viajes v JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id
+      WHERE v.tenant_id=:t AND o.client_id IN (:c) AND v.estimacion_id IS NULL`);
+    const est = await hq(`SELECT COALESCE(SUM(e.subtotal),0) AS s, COUNT(*)::int AS n FROM nh_estimaciones e JOIN nh_obras o ON o.id=e.obra_id AND o.tenant_id=e.tenant_id WHERE e.tenant_id=:t AND o.client_id IN (:c) AND e.estado IN ('borrador','enviada','aprobada')
+      AND NOT EXISTS (SELECT 1 FROM nh_facturas f WHERE f.estimacion_id=e.id AND f.tenant_id=e.tenant_id AND f.estado<>'cancelada')`);
+    const req1 = await hq("SELECT COALESCE(SUM(total),0) AS s, COUNT(*)::int AS n FROM nh_facturas WHERE tenant_id=:t AND client_id IN (:c) AND estado='requisicion'");
+    const emi = await hq("SELECT COALESCE(SUM(total),0) AS s, COUNT(*)::int AS n FROM nh_facturas WHERE tenant_id=:t AND client_id IN (:c) AND estado='emitida'");
+    const debe = await q1("SELECT COALESCE(SUM(saldo),0) AS s, COUNT(*)::int AS n FROM nh_gastos WHERE tenant_id=:t AND estado<>'pagado' AND proveedor ILIKE '%HTR%'");
+    const fin = await hq(`SELECT ROUND(SUM((f.fecha_cobro - v.fecha) * v.importe) / NULLIF(SUM(v.importe),0))::int AS dias, COUNT(DISTINCT f.id)::int AS facturas
+      FROM nh_facturas f JOIN nh_viajes v ON v.estimacion_id=f.estimacion_id AND v.tenant_id=f.tenant_id
+      WHERE f.tenant_id=:t AND f.client_id IN (:c) AND f.estado='cobrada' AND f.fecha_cobro >= CAST(:d AS DATE) - 120`);
+    const nosDebe = M.sum([sinConf.s, est.s, req1.s, emi.s]);
+    htr = { viajes_sin_estimar: { n: sinConf.n, importe: Number(sinConf.s) }, estimado: { n: est.n, subtotal: Number(est.s) },
+      requisiciones: { n: req1.n, total: Number(req1.s) }, facturas_emitidas: { n: emi.n, total: Number(emi.s) },
+      nos_debe: nosDebe, le_debemos: { n: debe.n, saldo: Number(debe.s) }, neto: M.fromCents(M.toCents(nosDebe) - M.toCents(debe.s)),
+      dias_financiados: fin.dias == null ? null : Number(fin.dias), facturas_medidas: fin.facturas || 0,
+      nota: 'Lo que aún no se factura va antes de IVA; las requisiciones y facturas, con IVA y retención.' };
+  }
+  // La agenda de la semana, día por día, con lo que falta. Fecha de cada día dentro de esta semana operativa.
+  const fechaDe = (dow) => { for (let i = 0; i < 7; i++) { const f = M.sumarDias(desde, i); if ((new Date(f + 'T00:00:00Z').getUTCDay() + 6) % 7 === dow) return f; } return desde; };
+  const dsa = await q1("SELECT COUNT(*)::int AS n, COALESCE(SUM(saldo),0) AS s FROM nh_gastos WHERE tenant_id=:t AND categoria='diesel' AND origen='cfdi' AND autorizado_at IS NULL AND estado<>'pagado'");
+  const nom = await q1("SELECT COUNT(*)::int AS n, COUNT(*) FILTER (WHERE cerrada)::int AS cerradas FROM nh_nomina WHERE tenant_id=:t AND semana=:d");
+  const disp = await q1('SELECT disponible FROM nh_pps_semana WHERE tenant_id=:t AND semana=:d');
+  const porPagarSem = await q1("SELECT COUNT(*)::int AS n, COALESCE(SUM(monto_propuesto),0) AS s FROM nh_gastos WHERE tenant_id=:t AND estado='programado' AND semana_pago=:d");
+  const agenda = [
+    { dia: 'lunes', fecha: fechaDe(0), tarea: 'Autorizar las facturas de diésel', pendiente: dsa.n, detalle: dsa.n ? `${dsa.n} sin autorizar · ${M.pesos(dsa.s)}` : 'Todas autorizadas', enlace: 'pps' },
+    { dia: 'lunes', fecha: fechaDe(0), tarea: 'Asignar cada carga de diésel a su camión', pendiente: dieselSin.n, detalle: dieselSin.n ? `${dieselSin.n} cargas sin camión` : 'Todas asignadas', enlace: 'gastos' },
+    { dia: 'miércoles', fecha: fechaDe(2), tarea: 'Confirmar los viajes de la semana', pendiente: viajes.sin_confirmar, detalle: viajes.sin_confirmar ? `${viajes.sin_confirmar} sin confirmar` : 'Todos confirmados', enlace: 'viajes' },
+    { dia: 'miércoles', fecha: fechaDe(2), tarea: 'Cerrar la nómina', pendiente: nom.n && nom.cerradas === nom.n ? 0 : 1, detalle: nom.n ? `${nom.cerradas} de ${nom.n} cerradas` : 'Sin capturar', enlace: 'nomina' },
+    { dia: 'jueves', fecha: fechaDe(3), tarea: 'Capturar el saldo en banco y decidir pagos', pendiente: disp.disponible == null ? 1 : 0, detalle: disp.disponible == null ? 'Falta el saldo en banco' : `Disponible ${M.pesos(disp.disponible)}`, enlace: 'pps' },
+    { dia: 'viernes', fecha: fechaDe(4), tarea: 'Marcar los pagos hechos', pendiente: porPagarSem.n, detalle: porPagarSem.n ? `${porPagarSem.n} programados · ${M.pesos(porPagarSem.s)}` : 'Nada programado', enlace: 'pps' }
+  ].map((x) => ({ ...x, listo: !x.pendiente })).sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
   camiones.forEach((c) => {
     c.costos = M.sum([c.gastos, c.repartido, c.taller, c.diesel]);
     c.litros = Number(c.litros);
@@ -1356,7 +1646,7 @@ async function tableroDe(tenant, fecha) {
     c.margen = c.sin_costos ? null : M.fromCents(M.toCents(c.ingresos) - M.toCents(c.costos));
   });
   return {
-    desde, hasta,
+    desde, hasta, numero: M.numeroSemana(desde), htr, agenda,
     viajes: { n: viajes.n, importe: Number(viajes.s), sin_confirmar: viajes.sin_confirmar },
     facturado: { n: facturado.n, total: Number(facturado.s) },
     cobrado: { n: cobrado.n, total: Number(cobrado.s) },
@@ -1520,7 +1810,7 @@ api.post('/drivers/importar', async (req, res) => {
 
 /* ── Dalia: preguntas sobre la operación (solo lectura, mismos cálculos que el tablero) ── */
 const dalia = require('./dalia');
-const daliaDeps = () => ({ hoyMx, sel, M, A, tableroDe, saludDe, nominaCfg: nominaCfgDe, diasCredito: DIAS_CREDITO, lectorConModelo: () => llm.aiEnabled() });
+const daliaDeps = () => ({ hoyMx, sel, M, A, tableroDe, saludDe, nominaCfg: nominaCfgDe, diasCredito: DIAS_CREDITO, lectorConModelo: () => llm.aiEnabled(), iniSem, decisionDe });
 api.post('/dalia/chat', async (req, res) => {
   const k = 'dalia|' + req.user.id;
   if (tooMany(k, 40)) return res.status(429).json({ reply: 'Me hiciste muchas preguntas seguidas. Espera unos minutos y seguimos.', error: 'too_many' });
