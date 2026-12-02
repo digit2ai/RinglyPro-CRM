@@ -418,6 +418,13 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     ok('una falta descuenta salario/6 y quita la puntualidad; comisión normal 9%', near(sv2.descuento, 500) && near(sv2.bono_puntualidad, 0) && Number(sv2.comision_pct) === 9 && near(sv2.total, 3000 - 500 + Number(sv2.comision)), JSON.stringify(sv2));
     const sv3 = (await req('PUT', '/nomina', { cookie: capA, body: { driver_id: drv.id, semana: '2026-11-23', salario: 3000, bonos: 0, comision_pct: 11, dias: { lun: 'asistio' } } })).json;
     ok('sin faltas: bono de puntualidad y comisión dentro del nuevo rango (11%)', near(sv3.bono_puntualidad, 300) && near(sv3.descuento, 0) && Number(sv3.comision_pct) === 11);
+    ok('premio en % fuera de rango = 400', (await req('PUT', '/nomina/config', { cookie: dirA, body: { comision_pct: 9, comision_min: 7, comision_max: 11, bono_puntualidad: 300, premio_pct: 50, descontar_faltas: true, dias_base: 6 } })).status === 400);
+    await req('PUT', '/nomina/config', { cookie: dirA, body: { comision_pct: 9, comision_min: 7, comision_max: 11, bono_puntualidad: 300, premio_pct: 10, descontar_faltas: true, dias_base: 6 } });
+    const sv4 = (await req('PUT', '/nomina', { cookie: capA, body: { driver_id: drv.id, semana: '2026-12-07', salario: 2310.28, bonos: 0, dias: { lun: 'asistio' } } })).json;
+    const sv5 = (await req('PUT', '/nomina', { cookie: capA, body: { driver_id: drv.id, semana: '2026-12-14', salario: 2310.28, bonos: 0, dias: { lun: 'retardo' } } })).json;
+    ok('premios al 10% del salario como la nómina de NeoHaul ($2,310.28 -> $231.03 cada uno); un retardo quita solo la puntualidad',
+      near(sv4.bono_puntualidad, 231.03) && near(sv4.bono_asistencia, 231.03) && near(sv5.bono_puntualidad, 0) && near(sv5.bono_asistencia, 231.03), JSON.stringify({ a: [sv4.bono_puntualidad, sv4.bono_asistencia], b: [sv5.bono_puntualidad, sv5.bono_asistencia] }));
+    await req('PUT', '/nomina/config', { cookie: dirA, body: { comision_pct: 9, comision_min: 7, comision_max: 11, bono_puntualidad: 300, descontar_faltas: true, dias_base: 6 } });
     const nd = (await req('POST', '/drivers', { cookie: dirA, body: { nombre: 'Chofer SIT Nuevo', puesto: 'chofer', empresa: 'NeoHaul', salario_semanal: 3500, comision_pct: 10, fecha_ingreso: '2026-12-01' } })).json;
     ok('alta con su propio porcentaje y fecha de ingreso', nd.id && Number(nd.comision_pct) === 10);
     ok('antes de su ingreso no aparece en la nómina', !(await req('GET', '/nomina?semana=2026-11-23', { cookie: capA })).json.filas.some((f) => f.driver_id === nd.id));
@@ -706,6 +713,15 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
         && ta.some((x) => x.unidad === 'tonelada' && near(x.precio, 210)) && ta.some((x) => x.unidad === 'viaje' && near(x.precio, 4200)), JSON.stringify(ta));
       const [tb] = await q("SELECT por_confirmar FROM nh_tarifas WHERE tenant_id=:t AND nombre ILIKE 'Priv. Bodega Aurrera%'", { t: B });
       ok('una tarifa de Aurrera ya editada a mano no se toca', tb.length === 1 && tb[0].por_confirmar === true);
+      const [[rA]] = await q("INSERT INTO nh_tarifas (tenant_id,nombre,material,unidad,precio) VALUES (:t,'Recuperado (reciclado)','recuperado','tonelada',150) RETURNING id", { t: A });
+      const [[rB]] = await q("INSERT INTO nh_tarifas (tenant_id,nombre,material,unidad,precio) VALUES (:t,'Recuperado (reciclado)','recuperado','tonelada',150) RETURNING id", { t: B });
+      await q("INSERT INTO nh_viajes (tenant_id,fecha,obra_id,tarifa_id,cantidad,unidad,precio_unitario,importe) VALUES (:t,'2026-11-20',:o,:r,20,'tonelada',150,3000)", { t: B, o: obraB.id, r: rB.id });
+      await require('./src/schema').ajusteRecuperado(q); await require('./src/schema').ajusteRecuperado(q);
+      const [[ra]] = await q('SELECT unidad, precio, nombre FROM nh_tarifas WHERE id=:id', { id: rA.id });
+      const [rb] = await q("SELECT id, unidad, precio, active FROM nh_tarifas WHERE tenant_id=:t AND material='recuperado' ORDER BY id", { t: B });
+      const [[vb]] = await q('SELECT importe, unidad FROM nh_viajes WHERE tenant_id=:t AND tarifa_id=:r', { t: B, r: rB.id });
+      ok('recuperado: sin viajes se corrige a 20 t por viaje ($3,000); con viajes la vieja se retira intacta y la nueva entra una sola vez',
+        ra.unidad === 'viaje' && near(ra.precio, 3000) && rb.length === 2 && !rb[0].active && rb[0].unidad === 'tonelada' && rb[1].unidad === 'viaje' && near(rb[1].precio, 3000) && near(vb.importe, 3000) && vb.unidad === 'tonelada', JSON.stringify({ ra, rb }));
     }
     const obra2 = (await req('POST', '/obras', { cookie: dirA, body: { client_id: cl.id, nombre: 'Obra SIT 2' } })).json;
     const gvj = await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-11', proveedor: 'Rentas SIT', categoria: 'renta_equipo', total: 2000, concepto: 'Plataforma', viaje_id: vrc.id } });

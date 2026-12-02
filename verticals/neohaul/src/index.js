@@ -1420,13 +1420,14 @@ api.get('/gastos/pps.xlsx', async (req, res) => {
 
 /* ── nómina semanal ──────────────────────────────────────────────────── */
 // Parámetros de la nómina por empresa (Ajustes > Choferes y nómina). Sin configurar = las reglas que dio NeoHaul.
-const NOMINA_DEF = Object.freeze({ comision_pct: 8, comision_min: 8, comision_max: 10, bono_puntualidad: 0, bono_asistencia: 0, descontar_faltas: false, dias_base: 7 });
+const NOMINA_DEF = Object.freeze({ comision_pct: 8, comision_min: 8, comision_max: 10, bono_puntualidad: 0, bono_asistencia: 0, premio_pct: 0, descontar_faltas: false, dias_base: 7 });
 function nominaCfg(raw) {
   const c = { ...NOMINA_DEF, ...(raw && typeof raw === 'object' ? raw : {}) };
   const n = (v, d, lo, hi) => { const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? x : d; };
   c.comision_min = n(c.comision_min, 8, 0, 15); c.comision_max = n(c.comision_max, 10, c.comision_min, 15);
   c.comision_pct = Math.min(c.comision_max, Math.max(c.comision_min, n(c.comision_pct, 8, 0, 15)));
   c.bono_puntualidad = n(c.bono_puntualidad, 0, 0, 20000); c.bono_asistencia = n(c.bono_asistencia, 0, 0, 20000); c.dias_base = n(c.dias_base, 7, 5, 7); c.descontar_faltas = !!c.descontar_faltas;
+  c.premio_pct = n(c.premio_pct, 0, 0, 20); // >0: cada premio es ese % del salario (NeoHaul paga 10%), en lugar del monto fijo
   return c;
 }
 async function nominaCfgDe(tenant) { const t = await one('SELECT nomina FROM nh_tenants WHERE id=:t', { t: tenant }); return nominaCfg(t && t.nomina); }
@@ -1438,8 +1439,11 @@ function ajustesNomina(cfg, dias, salario) {
   const vals = Object.values(dias || {});
   const faltas = vals.filter((v) => v === 'falto').length, retardos = vals.filter((v) => v === 'retardo').length;
   const descuento = cfg.descontar_faltas && salario ? M.fromCents(Math.round((M.toCents(salario) / cfg.dias_base) * faltas)) : 0;
-  const bono = cfg.bono_puntualidad && !faltas && !retardos ? cfg.bono_puntualidad : 0;
-  const asist = cfg.bono_asistencia && !faltas ? cfg.bono_asistencia : 0;
+  // Premio como % del salario (así lo paga NeoHaul: 10% cada uno) o, si no hay %, el monto fijo.
+  const porPct = cfg.premio_pct && salario ? M.fromCents(Math.round(M.toCents(salario) * cfg.premio_pct / 100)) : 0;
+  const montoP = cfg.premio_pct ? porPct : cfg.bono_puntualidad, montoA = cfg.premio_pct ? porPct : cfg.bono_asistencia;
+  const bono = montoP && !faltas && !retardos ? montoP : 0;
+  const asist = montoA && !faltas ? montoA : 0;
   return { faltas, retardos, descuento, bono_puntualidad: bono, bono_asistencia: asist };
 }
 /** Día de la semana (lun…dom) de una fecha. */
@@ -1453,9 +1457,11 @@ api.put('/nomina/config', async (req, res) => {
   if (ba == null || ba < 0 || ba > 20000) return res.status(400).json({ error: 'monto_fuera_de_rango' });
   if ([mn, mx, pc].some((x) => x == null || x < 0 || x > 15) || mn > mx || pc < mn || pc > mx) return res.status(400).json({ error: 'comision_fuera_de_rango' });
   if (bp == null || bp < 0 || bp > 20000 || ![5, 6, 7].includes(db)) return res.status(400).json({ error: 'monto_fuera_de_rango' });
-  const cfg = nominaCfg({ comision_min: mn, comision_max: mx, comision_pct: pc, bono_puntualidad: bp, bono_asistencia: ba, descontar_faltas: !!b.descontar_faltas, dias_base: db });
+  const pp = b.premio_pct === '' || b.premio_pct == null ? 0 : num(b.premio_pct);
+  if (pp == null || pp < 0 || pp > 20) return res.status(400).json({ error: 'monto_fuera_de_rango' });
+  const cfg = nominaCfg({ comision_min: mn, comision_max: mx, comision_pct: pc, bono_puntualidad: bp, bono_asistencia: ba, premio_pct: pp, descontar_faltas: !!b.descontar_faltas, dias_base: db });
   await exec('UPDATE nh_tenants SET nomina=:c WHERE id=:t', { c: JSON.stringify(cfg), t: req.tenant });
-  audit(req, 'nomina_config', `comisión ${cfg.comision_pct}% (${cfg.comision_min}-${cfg.comision_max}) · puntualidad ${M.pesos(cfg.bono_puntualidad)} · asistencia ${M.pesos(cfg.bono_asistencia)} · faltas ${cfg.descontar_faltas ? 'sí, /' + cfg.dias_base : 'no'}`);
+  audit(req, 'nomina_config', `comisión ${cfg.comision_pct}% (${cfg.comision_min}-${cfg.comision_max}) · puntualidad ${cfg.premio_pct ? cfg.premio_pct + '% del salario' : M.pesos(cfg.bono_puntualidad)} · asistencia ${cfg.premio_pct ? cfg.premio_pct + '% del salario' : M.pesos(cfg.bono_asistencia)} · faltas ${cfg.descontar_faltas ? 'sí, /' + cfg.dias_base : 'no'}`);
   res.json({ config: cfg });
 });
 // Un viaje que ya entró en la nómina CERRADA de otra semana (por ejemplo, antes de cambiar el día de inicio) no se paga dos veces.

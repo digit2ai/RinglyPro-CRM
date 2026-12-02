@@ -22,6 +22,7 @@ const OBRAS = [
 ];
 // Confirmado por NeoHaul en «exel 12.xlsx» (10-nov-2026), con sus palabras.
 const NOTA_4400 = 'Por viaje a bacheo Santiago: $2,400 carpeta + $2,000 escombro (NeoHaul, 10-nov-2026).';
+const NOTA_RECUPERADO = 'Se cobra a $150/t y lo pagan por 20 t: $3,000 por viaje (NeoHaul, documento de la semana 48).';
 const NOTA_ESCOMBRO = 'Se cobra a $225/t y lo pagan por 20 t: $4,500 por viaje (NeoHaul, 10-nov-2026).';
 // [nombre, material, origen, destino, unidad, precio, por_confirmar, nota]
 const TARIFAS = [
@@ -29,7 +30,7 @@ const TARIFAS = [
   ['Carpeta asfáltica · Planta Cadereyta → Monterrey', 'asfalto', 'Planta Cadereyta', 'Monterrey', 'tonelada', 185, false, null],
   ['Renta diaria · Planta Cadereyta → bacheo Santiago', 'asfalto', 'Planta Cadereyta', 'Bacheo Santiago', 'dia', 6500, false, null],
   ['Planta Santiago → bacheo Santiago', 'asfalto', 'Planta Santiago', 'Bacheo Santiago', 'viaje', 4400, false, NOTA_4400],
-  ['Recuperado (reciclado)', 'recuperado', null, null, 'tonelada', 150, false, null],
+  ['Recuperado (20 t por viaje)', 'recuperado', null, null, 'viaje', 3000, false, NOTA_RECUPERADO],
   ['Escombro (20 t por viaje)', 'escombro', null, null, 'viaje', 4500, false, NOTA_ESCOMBRO],
   ['Viajes internos en planta', 'asfalto', 'Planta', 'Planta', 'tonelada', 22, false, null]
 ];
@@ -113,6 +114,25 @@ async function ajusteAurrera(q) {
       AND NOT EXISTS (SELECT 1 FROM nh_tarifas b WHERE b.tenant_id=a.tenant_id AND b.nombre='Priv. Bodega Aurrera · escombro o fresado (20 t por viaje)')`, { n: NOTA_AURRERA_20 });
 }
 
+/**
+ * Recuperado se sembró a $150 por tonelada; NeoHaul aclaró (documento de la semana 48) que se cobra igual que el
+ * escombro: 20 t por viaje = $3,000. Toca solo la fila exactamente como se sembró, en cada empresa. Si ya hay viajes
+ * con ella, se retira intacta (sus viajes conservan su precio) y la confirmada entra como fila nueva.
+ */
+async function ajusteRecuperado(q) {
+  const [rows] = await q("SELECT id, tenant_id FROM nh_tarifas WHERE nombre='Recuperado (reciclado)' AND material='recuperado' AND unidad='tonelada' AND precio=150 AND active");
+  for (const r of rows) {
+    const [[u]] = await q('SELECT COUNT(*)::int AS n FROM nh_viajes WHERE tenant_id=:t AND tarifa_id=:id', { t: r.tenant_id, id: r.id });
+    if (!u.n) {
+      await q("UPDATE nh_tarifas SET nombre='Recuperado (20 t por viaje)', unidad='viaje', precio=3000, nota=:n WHERE id=:id AND tenant_id=:t", { n: NOTA_RECUPERADO, id: r.id, t: r.tenant_id });
+    } else {
+      await q("UPDATE nh_tarifas SET active=FALSE, nota='Reemplazada por la de 20 t por viaje; sus viajes conservan su precio.' WHERE id=:id AND tenant_id=:t", { id: r.id, t: r.tenant_id });
+      await q(`INSERT INTO nh_tarifas (tenant_id,nombre,material,unidad,precio,por_confirmar,nota) VALUES (:t,'Recuperado (20 t por viaje)','recuperado','viaje',3000,FALSE,:n)`, { t: r.tenant_id, n: NOTA_RECUPERADO });
+    }
+    await q("INSERT INTO nh_activity (tenant_id,action,detail) VALUES (:t,'tarifa_confirmada',:d)", { t: r.tenant_id, d: `${r.id} -> Recuperado 3000/viaje${u.n ? ' (fila nueva; ' + u.n + ' viajes conservan la anterior)' : ''}` });
+  }
+}
+
 const CUENTAS_INICIALES = [
   ['osbaldo.neohaul@digit2ai.com', 'Osbaldo García', 'director', '$2a$12$7I/wg4d4LAuZ.4RKk1ANle0Eirn3gqGK662Mm3R3Ei9vJ8K9LYD7G'],
   ['andres.neohaul@digit2ai.com', 'Andrés Cavazos', 'capturista', '$2a$12$Q3zdnSXIjIkOh9SkFZ6bOuWn3aSxRHJnw30MTbEjrTQyccrJlxRqC'],
@@ -154,6 +174,7 @@ async function init(db) {
     await confirmarTarifas(q, tenantId);
     await ajusteDic2026(q, tenantId);
     await ajusteAurrera(q);
+    await ajusteRecuperado(q);
     // Cuentas iniciales pedidas por el dueño (2026-11-16). Solo se crean si el correo no existe:
     // nunca se reescribe una contraseña ya cambiada. La temporal (aleatoria, 14 caracteres) se
     // entregó en persona; aquí solo vive su hash bcrypt, y must_change obliga a cambiarla al entrar.
@@ -165,4 +186,4 @@ async function init(db) {
   });
   return tenantId;
 }
-module.exports = { init, confirmarTarifas, ajusteDic2026, ajusteAurrera, FLOTA, OBRAS, TARIFAS, CUENTAS_INICIALES };
+module.exports = { init, confirmarTarifas, ajusteDic2026, ajusteAurrera, ajusteRecuperado, FLOTA, OBRAS, TARIFAS, CUENTAS_INICIALES };

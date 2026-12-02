@@ -89,7 +89,7 @@ async function bulk(table, cols, rows) {
     ['carpSan', 'Carpeta asfáltica · Planta Santiago → Monterrey', 'Carpeta asfáltica', 'Planta Santiago', 'Monterrey', 'tonelada', 170],
     ['carpCad', 'Carpeta asfáltica · Planta Cadereyta → Monterrey', 'Carpeta asfáltica', 'Planta Cadereyta', 'Monterrey', 'tonelada', 185],
     ['renta', 'Renta diaria · Planta Cadereyta → bacheo Santiago', 'Renta', 'Planta Cadereyta', 'Bacheo Santiago', 'dia', 6500],
-    ['recup', 'Recuperado (reciclado)', 'Recuperado', 'Obra', 'Planta', 'tonelada', 150],
+    ['recup', 'Recuperado (20 t por viaje)', 'Recuperado', 'Obra', 'Planta', 'viaje', 3000],
     ['interno', 'Viajes internos en planta', 'Tierra', 'Planta', 'Planta', 'tonelada', 22],
     ['bacheo', 'Planta Santiago → bacheo Santiago', 'Carpeta asfáltica', 'Planta Santiago', 'Bacheo Santiago', 'viaje', 4400],
     ['escombro', 'Escombro (20 t por viaje)', 'Escombro', 'Obra', 'Tiro autorizado', 'viaje', 4500]]) {
