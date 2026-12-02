@@ -696,6 +696,17 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     ok('hallazgos: facturas viejas sin confirmar y obra donde los gastos superan lo cobrado', h1.some((h) => h.codigo === 'NH-PAGAR-VIEJO') && h1.some((h) => h.codigo === 'NH-OBRA-PIERDE'));
     ok('hallazgos: todo confirmado con el proveedor = no se pide', !HH.hallazgos({ semanas: [] }, { pagar_90: { n: 3, saldo: 100, sin_revisar: 0 } }).some((h) => h.codigo === 'NH-PAGAR-VIEJO'));
 
+    {
+      const q = (x, r) => db.query(x, { replacements: r || {} });
+      await q("INSERT INTO nh_tarifas (tenant_id,nombre,material,unidad,precio,por_confirmar) VALUES (:t,'Priv. Bodega Aurrera · carpeta o fresado','carpeta','tonelada',210,TRUE)", { t: A });
+      await q("INSERT INTO nh_tarifas (tenant_id,nombre,material,unidad,precio,por_confirmar) VALUES (:t,'Priv. Bodega Aurrera · carpeta o fresado','carpeta','tonelada',230,TRUE)", { t: B });
+      await require('./src/schema').ajusteAurrera(q); await require('./src/schema').ajusteAurrera(q);
+      const [ta] = await q("SELECT nombre, unidad, precio, por_confirmar FROM nh_tarifas WHERE tenant_id=:t AND nombre ILIKE 'Priv. Bodega Aurrera%' ORDER BY nombre", { t: A });
+      ok('Bodega Aurrera confirmada: $210 por tonelada y escombro/fresado a 20 t = $4,200 por viaje, una sola vez', ta.length === 2 && ta.every((x) => !x.por_confirmar)
+        && ta.some((x) => x.unidad === 'tonelada' && near(x.precio, 210)) && ta.some((x) => x.unidad === 'viaje' && near(x.precio, 4200)), JSON.stringify(ta));
+      const [tb] = await q("SELECT por_confirmar FROM nh_tarifas WHERE tenant_id=:t AND nombre ILIKE 'Priv. Bodega Aurrera%'", { t: B });
+      ok('una tarifa de Aurrera ya editada a mano no se toca', tb.length === 1 && tb[0].por_confirmar === true);
+    }
     const obra2 = (await req('POST', '/obras', { cookie: dirA, body: { client_id: cl.id, nombre: 'Obra SIT 2' } })).json;
     const gvj = await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-11', proveedor: 'Rentas SIT', categoria: 'renta_equipo', total: 2000, concepto: 'Plataforma', viaje_id: vrc.id } });
     ok('gasto del viaje: toma la obra del viaje y queda ligado', gvj.status === 201 && gvj.json.obra_id === obra.id && gvj.json.viaje_id === vrc.id && gvj.json.categoria === 'renta_equipo', JSON.stringify(gvj.json));

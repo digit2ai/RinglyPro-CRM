@@ -64,10 +64,14 @@ async function confirmarTarifas(q, tenantId) {
 // lo que falta: nada que Andrés ya haya capturado o editado se toca. Los ingenieros y sus WhatsApp se capturan en la app.
 const PLANTAS_DIC = [['Planta Santiago', 'SANTIAGO'], ['Planta Cadereyta', 'CADEREYTA']];
 const OBRAS_DIC = [['N22 Saltillo', 'N22'], ['Interserrana', 'INTERSERRANA'], ['Acueducto', 'ACUEDUCTO'], ['Structor', 'STRUCTOR'], ['Priv. Bodega Aurrera en Solidaridad', 'AURRERA']];
+// Confirmado por Andrés (NeoHaul) el 2-dic-2026: $210 es por tonelada; escombro y fresado se cobran como 20 t.
+const NOTA_AURRERA = '$210 por tonelada (Andrés, NeoHaul, 2-dic-2026).';
+const NOTA_AURRERA_20 = 'Escombro o fresado: se cobra como 20 t a $210 = $4,200 por viaje (Andrés, NeoHaul, 2-dic-2026).';
 // [nombre, material, origen, destino, unidad, precio, por_confirmar, nota, planta]
 const TARIFAS_DIC = [
   ['De planta a planta', 'asfalto', 'Planta', 'Planta', 'tonelada', 150, false, null, null],
-  ['Priv. Bodega Aurrera · carpeta o fresado', 'carpeta', null, 'Priv. Bodega Aurrera', 'tonelada', 210, true, 'El documento dice $210 sin unidad: confirmar si es por tonelada, por viaje o por m³.', null],
+  ['Priv. Bodega Aurrera · por tonelada', 'carpeta', null, 'Priv. Bodega Aurrera', 'tonelada', 210, false, NOTA_AURRERA, null],
+  ['Priv. Bodega Aurrera · escombro o fresado (20 t por viaje)', 'fresado', null, 'Priv. Bodega Aurrera', 'viaje', 4200, false, NOTA_AURRERA_20, null],
   ['Planta Cadereyta → bacheo Santiago', 'asfalto', 'Planta Cadereyta', 'Bacheo Santiago', 'viaje', 6500, false, 'Por viaje cargando en Cadereyta: $3,500 carpeta + $3,000 escombro (NeoHaul, dic-2026).', 'CADEREYTA']
 ];
 async function ajusteDic2026(q, tenantId) {
@@ -93,6 +97,20 @@ async function ajusteDic2026(q, tenantId) {
       WHERE tenant_id=:t AND planta_id IS NULL AND origen ILIKE :o`, { t: tenantId, k: clave, o: '%' + clave.toLowerCase() + '%' });
   }
   await q("INSERT INTO nh_activity (tenant_id,action,detail) VALUES (:t,'seed_dic2026','plantas, obras y tarifas del documento de dic-2026')", { t: tenantId });
+}
+
+/**
+ * La tarifa de Bodega Aurrera se sembró «por confirmar» porque el documento no decía la unidad. Andrés lo confirmó:
+ * $210 por tonelada, y escombro o fresado se cobran como 20 t ($4,200 por viaje). Solo corrige la fila mientras sigue
+ * exactamente como se sembró (si alguien ya la editó, gana lo que escribió), y agrega la de 20 t donde falte.
+ */
+async function ajusteAurrera(q) {
+  await q(`UPDATE nh_tarifas SET nombre='Priv. Bodega Aurrera · por tonelada', unidad='tonelada', por_confirmar=FALSE, nota=:n
+    WHERE nombre='Priv. Bodega Aurrera · carpeta o fresado' AND por_confirmar AND precio=210 AND unidad='tonelada'`, { n: NOTA_AURRERA });
+  await q(`INSERT INTO nh_tarifas (tenant_id,nombre,material,destino,unidad,precio,por_confirmar,nota,obra_id,planta_id)
+    SELECT a.tenant_id, 'Priv. Bodega Aurrera · escombro o fresado (20 t por viaje)', 'fresado', 'Priv. Bodega Aurrera', 'viaje', 4200, FALSE, :n, a.obra_id, a.planta_id
+    FROM nh_tarifas a WHERE a.nombre='Priv. Bodega Aurrera · por tonelada'
+      AND NOT EXISTS (SELECT 1 FROM nh_tarifas b WHERE b.tenant_id=a.tenant_id AND b.nombre='Priv. Bodega Aurrera · escombro o fresado (20 t por viaje)')`, { n: NOTA_AURRERA_20 });
 }
 
 const CUENTAS_INICIALES = [
@@ -135,6 +153,7 @@ async function init(db) {
     }
     await confirmarTarifas(q, tenantId);
     await ajusteDic2026(q, tenantId);
+    await ajusteAurrera(q);
     // Cuentas iniciales pedidas por el dueño (2026-11-16). Solo se crean si el correo no existe:
     // nunca se reescribe una contraseña ya cambiada. La temporal (aleatoria, 14 caracteres) se
     // entregó en persona; aquí solo vive su hash bcrypt, y must_change obliga a cambiarla al entrar.
@@ -146,4 +165,4 @@ async function init(db) {
   });
   return tenantId;
 }
-module.exports = { init, confirmarTarifas, ajusteDic2026, FLOTA, OBRAS, TARIFAS, CUENTAS_INICIALES };
+module.exports = { init, confirmarTarifas, ajusteDic2026, ajusteAurrera, FLOTA, OBRAS, TARIFAS, CUENTAS_INICIALES };
