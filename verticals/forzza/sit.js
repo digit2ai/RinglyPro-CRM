@@ -986,6 +986,7 @@ const hoyMx = () => new Date(Date.now() - 6 * 3600 * 1000).toISOString().slice(0
     console.log('\nRespaldo de SICAR (.sr)');
     {
       const FR = require('./test-fixtures-respaldo'), RS = require('./src/sicar-respaldo');
+      ok('una existencia negativa no resta valor al inventario', RS.plan(await RS.leer(FR.armar({ cambios: (D) => D.articulo[2].splice(4, 1, '-5.000') })), '2026-12-01').totales.inventario === 210000);
       // Lector puro
       const d1 = await RS.leer(FR.armar());
       ok('lee el respaldo y cada tabla cuadra con el manifiesto', !d1.error && d1.cuadra.every((c) => c.manifiesto === c.leidas) && d1.empresa === 'EMPRESA DEMO', JSON.stringify(d1.error || ''));

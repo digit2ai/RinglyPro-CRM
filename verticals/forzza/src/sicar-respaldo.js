@@ -328,7 +328,7 @@ function plan(d, hoy) {
     const existencia = Number(a.existencia) || 0, costo = toC(Number(a.preCompraProm) > 0 ? a.preCompraProm : a.precioCompra);
     const c = cat.get(a.cat_id) || {};
     return { clave: limpio(a.clave, 60) || null, descripcion: limpio(a.descripcion, 200) || null, categoria: c.nombre || null, departamento: (dep.get(c.dep_id) || {}).nombre || null,
-      existencia, precio_c: costo, precio: toC(a.precio1), total: Math.round(existencia * costo) };
+      existencia, precio_c: costo, precio: toC(a.precio1), total: existencia > 0 ? Math.round(existencia * costo) : 0 }; // una existencia negativa (error de captura en SICAR) no resta valor
   });
 
   /* Totales para comprobar contra SICAR. */
@@ -338,7 +338,7 @@ function plan(d, hoy) {
     cxc_clientes: new Set(abiertas.map((x) => x.cliente)).size, cxc_documentos: abiertas.length,
     cxp_pendiente: abiertasP.reduce((a, x) => a + x.pendiente, 0), cxp_vencido: abiertasP.filter((x) => x.vencimiento < hoy).reduce((a, x) => a + x.pendiente, 0),
     cxp_proveedores: new Set(abiertasP.map((x) => x.proveedor)).size, cxp_documentos: abiertasP.length,
-    inventario: articulos.reduce((a, x) => a + (x.existencia > 0 ? x.total : 0), 0),
+    inventario: articulos.reduce((a, x) => a + x.total, 0),
     ventas_desde: docs.filter((x) => x.tipo === 'venta').map((x) => x.fecha).sort()[0] || null,
     ventas_hasta: docs.filter((x) => x.tipo === 'venta').map((x) => x.fecha).sort().slice(-1)[0] || null
   };
