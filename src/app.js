@@ -3344,6 +3344,27 @@ app.get('/debug/vallemilagro-error', (req, res) => {
 });
 
 // =====================================================
+// FEDEQUINAS — Sistema de Evaluación de Jueces at /fedequina/
+// Juzgamiento de exposiciones equinas y desviación de cada juez. Owner signs in with the CRM password.
+// =====================================================
+let fedequinaError = null;
+try {
+  const fedequinaApp = require("../verticals/fedequina/src/index");
+  app.get("/fedequina", (req, res, next) => {
+    if (!req.originalUrl.split("?")[0].endsWith("/")) return res.redirect(301, "/fedequina/");
+    next();
+  });
+  app.use("/fedequina", fedequinaApp);
+  console.log("Fedequinas mounted at /fedequina");
+} catch (error) {
+  fedequinaError = error;
+  console.log("⚠️ Fedequinas not available:", error.message);
+}
+app.get("/debug/fedequina-error", (req, res) => {
+  res.json({ service: "Fedequinas", available: !fedequinaError, error: fedequinaError ? { message: fedequinaError.message } : null });
+});
+
+// =====================================================
 // CLIENT WORKSPACE — private shared space per client (first: Grupo HITTES) at /workspace/
 // Projects, tasks, documents and invoices. Owner signs in with the CRM password.
 // =====================================================

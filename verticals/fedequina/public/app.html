@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#10231c">
+<title>Fedequinas · Evaluación de Jueces</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css?v=1">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form class="box" id="loginForm" autocomplete="on">
+    <div class="brand">FEDEQUINAS <span>·</span> Jueces</div>
+    <h1 data-t="login_t">Sistema de Evaluación de Jueces</h1>
+    <p data-t="login_p">Ingrese con su correo y contraseña.</p>
+    <div id="loginErr" class="err" hidden></div>
+    <div class="field"><label for="le" data-t="correo">Correo</label><input id="le" type="email" autocomplete="username" required></div>
+    <div class="field"><label for="lp" data-t="clave">Contraseña</label><input id="lp" type="password" autocomplete="current-password" required></div>
+    <button class="btn" style="width:100%" data-t="entrar">Entrar</button>
+    <div class="row" style="margin-top:12px"><button type="button" class="btn link lang" data-t="otro_idioma">English</button></div>
+  </form>
+</div>
+
+<div id="pw" class="login" hidden>
+  <form class="box" id="pwForm">
+    <div class="brand">FEDEQUINAS <span>·</span> Jueces</div>
+    <h1 data-t="pw_t">Cambie su contraseña</h1>
+    <p data-t="pw_p">Es su primer ingreso. Elija una contraseña de al menos 10 caracteres.</p>
+    <div id="pwErr" class="err" hidden></div>
+    <div class="field"><label for="pc" data-t="clave_temp">Contraseña temporal</label><input id="pc" type="password" required></div>
+    <div class="field"><label for="pn" data-t="clave_nueva">Contraseña nueva</label><input id="pn" type="password" minlength="10" required></div>
+    <button class="btn" style="width:100%" data-t="guardar">Guardar</button>
+  </form>
+</div>
+
+<div id="shell" hidden>
+  <header class="top">
+    <button class="burger" id="burger" aria-label="Menú" aria-expanded="false"><i></i><i></i><i></i></button>
+    <div class="brand">FEDEQUINAS <span>·</span> <b data-t="app">Evaluación de Jueces</b></div>
+    <div class="right"><span id="who"></span><button class="btn sec sm lang" data-t="otro_idioma">English</button><button class="btn sec sm" id="out" data-t="salir">Salir</button></div>
+  </header>
+  <div class="wrap">
+    <nav id="side" class="side"></nav>
+    <div class="scrim" id="scrim"></div>
+    <main id="main"></main>
+  </div>
+</div>
+<div id="modal" class="modal" hidden><div class="mbox"><button class="mx" id="mx" aria-label="Cerrar">×</button><div id="mbody"></div></div></div>
+<script src="app.js?v=1" defer></script>
+</body>
+</html>
