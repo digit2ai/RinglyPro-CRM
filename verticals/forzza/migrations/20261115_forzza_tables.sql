@@ -371,3 +371,17 @@ CREATE TABLE IF NOT EXISTS fz_rep_compras (
   pagado_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS ix_fz_rep_compras ON fz_rep_compras (tenant_id, estado);
+
+-- ── Respaldo de SICAR (.sr) (2-dic-2026) ─────────────────────────────────
+-- El respaldo diario trae la base completa de SICAR. Cada documento guarda su número de SICAR
+-- (sicar_ref = 'ccl:<id>' o 'cpr:<id>') para ACTUALIZARSE al día siguiente en vez de duplicarse,
+-- y cada cliente/proveedor su id de SICAR (sicar_id). Lo capturado a mano no lleva sicar_ref.
+ALTER TABLE fz_cxc ADD COLUMN IF NOT EXISTS sicar_ref TEXT;
+ALTER TABLE fz_cxp ADD COLUMN IF NOT EXISTS sicar_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_cxc_sicar ON fz_cxc (tenant_id, sicar_ref) WHERE sicar_ref IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_cxp_sicar ON fz_cxp (tenant_id, sicar_ref) WHERE sicar_ref IS NOT NULL;
+ALTER TABLE fz_clientes ADD COLUMN IF NOT EXISTS sicar_id TEXT;
+ALTER TABLE fz_proveedores ADD COLUMN IF NOT EXISTS sicar_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_clientes_sicar ON fz_clientes (tenant_id, sicar_id) WHERE sicar_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_proveedores_sicar ON fz_proveedores (tenant_id, sicar_id) WHERE sicar_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_fz_sicar_docs_import ON fz_sicar_docs (tenant_id, import_id);

@@ -959,22 +959,56 @@
     if (it.tipo === 'banco') return `${esc(it.cuenta || '')}${it.estado_cuenta ? ` (${fmtF(it.estado_cuenta.desde)} a ${fmtF(it.estado_cuenta.hasta)}, saldo final ${c$(it.estado_cuenta.saldo_final)})` : ''}: ${r.creados || 0} nuevos · ${r.conciliados || 0} conciliados · ${r.duplicados || 0} ya estaban${r.otro_formato ? ` (${r.otro_formato} ya estaban de otro archivo del mismo periodo, por fecha y monto)` : ''}${r.no_leidos ? ` · ${r.no_leidos} sin leer` : ''}${r.saldo_actualizado ? ` · saldo ${c$(Math.round(r.saldo_actualizado.saldo * 100))} al ${fmtF(r.saldo_actualizado.fecha)}` : ''}`;
     return `${r.creados || 0} documentos nuevos${r.actualizados ? ` · ${r.actualizados} actualizados (el archivo trae menos saldo: se registró el abono)` : ''}${r.ya_estaban ? ` · ${r.ya_estaban} ya estaban (no se duplican)` : ''}${r.diferencias ? ` · <b>${r.diferencias} con más saldo que la app</b> (no se tocaron; revísalos)` : ''}${r.no_leidos ? ` · ${r.no_leidos} renglones no se cargaron (total en cero o ya pagado)` : ''}`;
   }
+  // Respaldo de SICAR (.sr): la base completa. Se sube solo y la página pregunta hasta que termina.
+  const esRespaldo = (f) => /\.sr$/i.test(f.name || '');
+  function respaldoHtml(r) {
+    if (!r || r.estado === 'procesando') return '<div class="muted">Leyendo el respaldo de SICAR… puede tardar uno o dos minutos. No cierres esta página.</div>';
+    if (r.estado === 'error') return `<div class="note">${esc(r.ayuda || 'No se pudo cargar el respaldo.')}</div>`;
+    const t = r.totales || {}, c = r.conteo || {};
+    return `<div style="font-size:14px">Respaldo del <b>${fmtF(r.fecha_respaldo)}</b>${r.empresa ? ' · ' + esc(r.empresa) : ''}</div>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:14px">
+        <li>Te deben <b>${c$(t.cxc_pendiente)}</b> de ${t.cxc_clientes} clientes (${t.cxc_documentos} notas abiertas) · vencido ${c$(t.cxc_vencido)}</li>
+        <li>Debes <b>${c$(t.cxp_pendiente)}</b> a ${t.cxp_proveedores} proveedores (${t.cxp_documentos} compras abiertas)${t.cxp_vencido ? ' · vencido ' + c$(t.cxp_vencido) : ''}</li>
+        <li>Historial: ventas, compras, gastos y abonos del ${fmtF(t.ventas_desde)} al ${fmtF(t.ventas_hasta)} (${(r.filas || 0).toLocaleString('en-US')} documentos)</li>
+        <li>Inventario: ${c$(t.inventario)} a costo promedio (${c.articulos || 0} artículos)</li></ul>
+      ${c.cxc_pagos_de_la_app || c.cxp_pagos_de_la_app ? '<div class="note" style="margin-top:6px">Hay pagos capturados en la app sobre documentos de SICAR. Si también se registran en SICAR se contarán dos veces: registra los pagos en un solo lugar.</div>' : ''}`;
+  }
+  async function subirRespaldo(f, caja) {
+    caja.innerHTML = `<div class="carga"><div class="row" style="justify-content:space-between"><b>${esc(f.name)}</b><span class="pill">Subiendo</span></div><div class="muted">Subiendo el respaldo (${Math.round(f.size / 1048576)} MB)…</div></div>`;
+    const pinta = (r, pill) => { caja.innerHTML = `<div class="carga"><div class="row" style="justify-content:space-between"><b>${esc(f.name)}</b>${pill}</div>${respaldoHtml(r)}</div>`; };
+    if (f.size > 95 * 1048576) { pinta({ estado: 'error', ayuda: 'El archivo pasa de 95 MB. Avísanos para revisarlo.' }, '<span class="pill bad">No se cargó</span>'); return; }
+    let r;
+    try { const fd = new FormData(); fd.append('archivo', f); r = await api('sicar/respaldo', { method: 'POST', body: fd }); }
+    catch (er) { pinta({ estado: 'error', ayuda: errMsg(er) }, '<span class="pill bad">No se cargó</span>'); return; }
+    for (let i = 0; i < 120; i++) {
+      const st = await api('sicar/respaldo/' + r.id).catch(() => ({ estado: 'procesando' }));
+      if (st.estado === 'listo') { pinta(st, `<span class="pill ok">${r.ya_estaba ? 'Ya estaba cargado' : 'Cargado'}</span>`); await loadCat().catch(() => {}); return; }
+      if (st.estado === 'error') { pinta(st, '<span class="pill bad">No se cargó</span>'); return; }
+      pinta(st, '<span class="pill">Cargando</span>');
+      await new Promise((ok) => setTimeout(ok, 3000));
+    }
+    pinta({ estado: 'error', ayuda: 'Está tardando más de lo normal. Revisa en unos minutos en la lista de abajo; si dice error, vuelve a subirlo.' }, '<span class="pill warn">Revisar</span>');
+  }
   R.cargar = async function () {
     const [st, imps] = await Promise.all([api('cargar/estado'), api('sicar/importaciones')]);
     const ult = Object.fromEntries((st.sicar || []).map((x) => [x.tipo, x]));
+    const resp = imps.find((i) => i.tipo === 'respaldo' && i.resumen && i.resumen.estado === 'listo');
     const dias = (f) => (f ? Math.round((new Date(st.hoy) - new Date(String(f).slice(0, 10))) / 86400000) : null);
     const frescura = (f, max) => { const d = dias(f); return d == null ? '<span class="pill">nunca</span>' : `<span class="pill ${d > max ? 'warn' : 'ok'}">${fmtF(String(f).slice(0, 10))}</span>`; };
     main().innerHTML = `<h1>Importar archivos</h1><p class="sub"><a href="guia-carga.html" target="_blank" rel="noopener">Ver la guía paso a paso</a> · Suelta juntos tus reportes de SICAR (PDF o Excel) y los estados de cuenta de tus bancos (PDF de BBVA o HSBC tal como lo descargas, o Excel/CSV de cualquier banco). Cada archivo se reconoce solo y se carga sin duplicar nada. Lo que no quede claro te lo preguntamos.</p>
-      ${canEdit() ? `<div class="card"><label class="drop" id="multi"><input type="file" multiple accept=".pdf,.xls,.xlsx,.csv"><span>Arrastra aquí todos tus archivos (hasta 12), o toca para elegirlos</span></label><div class="err"></div></div><div id="cres"></div>` : '<div class="note">Tu usuario es de solo lectura: no puede subir archivos.</div>'}
-      <h2>Qué descargar de SICAR</h2><div class="card tbl"><table class="cards"><thead><tr><th>Reporte</th><th>Dónde está en SICAR</th><th>Cada cuánto</th><th>Para qué</th><th>Último</th></tr></thead><tbody>
+      ${canEdit() ? `<div class="card"><label class="drop" id="multi"><input type="file" multiple accept=".sr,.pdf,.xls,.xlsx,.csv"><span>Arrastra aquí todos tus archivos (hasta 12), o toca para elegirlos</span></label><div class="err"></div></div><div id="cresp"></div><div id="cres"></div>` : '<div class="note">Tu usuario es de solo lectura: no puede subir archivos.</div>'}
+      <h2>Respaldo diario de SICAR</h2><div class="card"><p style="margin-top:0">Lo único que hace falta de SICAR: el <b>respaldo (.sr)</b>, una vez al día. Trae todo: ventas, compras, gastos, lo que te deben, lo que debes, abonos e inventario.</p>
+        <ol style="margin:0;padding-left:18px;font-size:14px"><li>En SICAR: <b>Procesos → Respaldos → Respaldar (F8)</b>.</li><li>El archivo queda en <code>G:\\Mi unidad\\RESPALDOSICAR-B8985</code> (el más nuevo, termina en <b>.sr</b>).</li><li>Súbelo aquí arriba.</li></ol>
+        <p class="muted" style="font-size:13px;margin-bottom:0">Último respaldo cargado: ${resp ? `<span class="pill ${dias(resp.resumen.fecha_respaldo) > 1 ? 'warn' : 'ok'}">${fmtF(resp.resumen.fecha_respaldo)}</span>` : '<span class="pill">nunca</span>'}</p></div>
+      ${resp ? '' : `<h2>Qué descargar de SICAR (sin respaldo)</h2><div class="card tbl"><table class="cards"><thead><tr><th>Reporte</th><th>Dónde está en SICAR</th><th>Cada cuánto</th><th>Para qué</th><th>Último</th></tr></thead><tbody>
         ${DESCARGAS.map(([k, n, d, c, p]) => `<tr><td data-l="Reporte"><b>${esc(n)}</b></td><td data-l="Dónde">${esc(d)}</td><td data-l="Cada cuánto">${esc(c)}</td><td data-l="Para qué">${esc(p)}</td><td data-l="Último">${frescura(ult[k] && ult[k].ultima, c === 'Cada semana' ? 8 : 35)}</td></tr>`).join('')}</tbody></table>
-        <p class="muted" style="font-size:13px">En cada reporte: <b>Previa (F3)</b> y luego guardar en Excel o PDF. Puedes subir varios a la vez.</p></div>
+        <p class="muted" style="font-size:13px">En cada reporte: <b>Previa (F3)</b> y luego guardar en Excel o PDF. Puedes subir varios a la vez.</p></div>`}
       <h2>Estados de cuenta</h2><div class="card tbl">${(st.bancos || []).length ? `<table class="cards"><thead><tr><th>Cuenta</th><th>Movimientos hasta</th></tr></thead><tbody>
         ${st.bancos.map((b) => `<tr><td data-l="Cuenta">${esc(b.nombre)}${b.terminacion ? ' ··' + esc(b.terminacion) : ''}</td><td data-l="Hasta">${frescura(b.hasta, 8)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Aún no hay cuentas. Agrégalas en <a href="#bancos">Bancos</a>.</p>'}
         <p class="muted" style="font-size:13px">BBVA y HSBC: sube el PDF tal como lo descargas; se revisa que sume exactamente el saldo final del banco. Otros bancos: descárgalo en Excel o CSV. La cuenta se reconoce por sus últimos 4 dígitos o por el nombre del banco en el archivo; ponlos en el nombre del archivo si no aparecen (por ejemplo <code>BBVA 1234 octubre.xlsx</code>).</p></div>
-      <h2>Próximamente</h2><div class="card"><p class="muted" style="margin:0">Estos reportes de SICAR todavía no se leen: ${PRONTO.map(esc).join(' · ')}. El efectivo de la caja ya se ve en los estados de cuenta cuando se deposita; si los necesitas, mándanos un ejemplo real de cada uno (Previa → Excel).</p></div>
+      ${resp ? '' : `<h2>Próximamente</h2><div class="card"><p class="muted" style="margin:0">Estos reportes de SICAR todavía no se leen: ${PRONTO.map(esc).join(' · ')}. El efectivo de la caja ya se ve en los estados de cuenta cuando se deposita; si los necesitas, mándanos un ejemplo real de cada uno (Previa → Excel).</p></div>`}
       <h2>Reportes de SICAR importados</h2><div class="card tbl">${imps.length ? `<table class="cards"><thead><tr><th>Fecha</th><th>Reporte</th><th>Archivo</th><th>Quién</th><th>Resultado</th><th>Cuadra</th></tr></thead><tbody>
-        ${imps.slice(0, 30).map((i) => `<tr><td data-l="Fecha">${fmtF(String(i.created_at).slice(0, 10))}</td><td data-l="Reporte">${esc(i.tipo.replace(/_/g, ' '))}</td><td data-l="Archivo">${esc(i.archivo || '')}</td>
+        ${imps.slice(0, 30).map((i) => `<tr><td data-l="Fecha">${fmtF(String(i.created_at).slice(0, 10))}</td><td data-l="Reporte">${i.tipo === 'respaldo' ? 'Respaldo de SICAR' + (i.resumen && i.resumen.fecha_respaldo ? ' del ' + fmtF(i.resumen.fecha_respaldo) : '') + (i.resumen && i.resumen.estado !== 'listo' ? ' · ' + esc(i.resumen.estado) : '') : esc(i.tipo.replace(/_/g, ' '))}</td><td data-l="Archivo">${esc(i.archivo || '')}</td>
           <td data-l="Quién">${esc(i.por || '')}</td><td data-l="Resultado">${esc(Object.entries((i.resumen && i.resumen.conteo) || {}).map(([k, n]) => `${RES_LBL[k] || k}: ${n}`).join(' · '))}</td>
           <td data-l="Cuadra">${i.cuadra === true ? '<span class="pill ok">sí</span>' : i.cuadra === false ? '<span class="pill bad">no</span>' : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Aún no se importa nada.</p>'}</div>`;
     if (!canEdit()) return;
@@ -1002,7 +1036,10 @@
             <button class="btn small primary" data-cargar>Cargar</button><button class="btn small" data-omitir>Omitir</button></div>` : ''}</div>`; }).join('')}</div>`;
     };
     // En grupos de 4: doce PDF de banco en una sola petición pueden pasar el límite de ~100 s del proxy.
-    const correr = async (files) => {
+    const correr = async (todos0) => {
+      const sr = todos0.filter(esRespaldo), files = todos0.filter((f) => !esRespaldo(f));
+      if (sr.length) await subirRespaldo(sr[sr.length - 1], document.getElementById('cresp'));
+      if (!files.length) return;
       if (files.length > 12) { main().querySelector('.err').textContent = 'Máximo 12 archivos por vez.'; return; }
       lote = files.slice(); const todos = [];
       const MAX = 15 * 1024 * 1024;
@@ -1298,7 +1335,10 @@
   };
 
   /* ── SICAR ── */
-  const RES_LBL = { articulos: 'Artículos leídos', saldo_guardado: 'Saldos por persona guardados', nuevo: 'Nuevos', actualizado: 'Actualizados con abonos de SICAR', sin_cambio: 'Sin cambio', diferencia: 'SICAR dice más que la app (revisar)', pagado_en_sicar: 'Ya pagados en SICAR (no se crean)',
+  const RES_LBL = { clientes_nuevos: 'Clientes nuevos', clientes_actualizados: 'Clientes actualizados', proveedores_nuevos: 'Proveedores nuevos', proveedores_actualizados: 'Proveedores actualizados',
+    cxc_nuevos: 'Por cobrar nuevos', cxc_actualizados: 'Por cobrar actualizados', cxp_nuevos: 'Por pagar nuevos', cxp_actualizados: 'Por pagar actualizados', cxc_abonos: 'Abonos de clientes', cxp_abonos: 'Pagos a proveedores',
+    historial: 'Documentos de historial', reportes_viejos_borrados: 'Reportes viejos reemplazados', importaciones_viejas_borradas: 'Importaciones viejas reemplazadas', cxc_ya_no_estan: 'Ya no están en SICAR (cancelados)', cxp_ya_no_estan: 'Ya no están en SICAR (cancelados)',
+    articulos: 'Artículos leídos', saldo_guardado: 'Saldos por persona guardados', nuevo: 'Nuevos', actualizado: 'Actualizados con abonos de SICAR', sin_cambio: 'Sin cambio', diferencia: 'SICAR dice más que la app (revisar)', pagado_en_sicar: 'Ya pagados en SICAR (no se crean)',
     ya_no_aparece: 'Abiertos en la app que SICAR ya no trae (revisar)', cancelado_en_app: 'Cancelados en la app', ya_estaba: 'Ya estaban', coincide: 'Coinciden', no_esta_en_app: 'No están en la app' };
   R.sicar = () => { location.hash = '#cargar'; }; // la pantalla vieja: todo se importa en «Importar archivos»
   R.sicar_resumen = async function () {

@@ -983,6 +983,88 @@ const hoyMx = () => new Date(Date.now() - 6 * 3600 * 1000).toISOString().slice(0
       router._stripe = null; if (keyBak) process.env.STRIPE_SECRET_KEY = keyBak; else delete process.env.STRIPE_SECRET_KEY;
     }
 
+    console.log('\nRespaldo de SICAR (.sr)');
+    {
+      const FR = require('./test-fixtures-respaldo'), RS = require('./src/sicar-respaldo');
+      // Lector puro
+      const d1 = await RS.leer(FR.armar());
+      ok('lee el respaldo y cada tabla cuadra con el manifiesto', !d1.error && d1.cuadra.every((c) => c.manifiesto === c.leidas) && d1.empresa === 'EMPRESA DEMO', JSON.stringify(d1.error || ''));
+      ok('no lee tablas que no usa (usuarios y contraseñas)', !('usuario' in d1.tablas) && !Object.keys(RS.TABLAS).some((x) => /usuario|sello|fiel|mail/.test(x)));
+      const p1 = RS.plan(d1, '2026-12-01');
+      ok('saldo = total - abonos vigentes - notas de crédito (abierto 2,000 + 3,480)', p1.totales.cxc_pendiente === 548000 && p1.totales.cxc_clientes === 2 && p1.totales.cxc_vencido === 200000, JSON.stringify(p1.totales));
+      ok('el crédito pagado da saldo 0 exacto (abono + nota de crédito)', p1.cxc.find((x) => x.ref === 'ccl:1').pendiente === 0 && p1.totales.no_cuadran === 0);
+      ok('un abono cancelado en SICAR no cuenta', !p1.cxc.find((x) => x.ref === 'ccl:2').pagos.some((y) => y.ref === 'sicar:acl:3'));
+      ok('la venta facturada es factura, la nota es remisión', p1.cxc.find((x) => x.ref === 'ccl:2').tipo_doc === 'factura' && p1.cxc.find((x) => x.ref === 'ccl:4').tipo_doc === 'remision');
+      ok('por pagar: 7,000 - 1,000 = 6,000, vencido', p1.totales.cxp_pendiente === 600000 && p1.totales.cxp_vencido === 600000);
+      ok('dos clientes con el mismo nombre no se juntan; el borrado sin créditos no entra', p1.clientes.length === 4 && p1.clientes.some((c) => c.nombre === 'Constructora Demo (SICAR 3)'));
+      ok('historial: ventas, gastos (GAS), devoluciones y cancelados (X)', p1.docs.length === 20 && p1.docs.some((x) => x.doc === 'GAS') && p1.docs.filter((x) => x.doc === 'DEV').length === 2 && p1.docs.some((x) => x.tipo === 'venta' && x.est === 'X'));
+      ok('inventario a costo promedio, sin servicios', p1.articulos.length === 2 && p1.totales.inventario === 210000);
+      ok('un comentario con apóstrofo no rompe la lectura', d1.tablas.abonocliente.length === 3);
+      // Archivos que no son, o están mal
+      ok('un ZIP sin el .sql no es respaldo', (await RS.leer(FR.armar({ sinSql: true }))).error === 'no_es_respaldo');
+      ok('un archivo que no es ZIP no es respaldo', (await RS.leer(Buffer.from('hola mundo, esto no es un zip de SICAR'))).error === 'no_es_respaldo');
+      ok('un volcado que no es de la base sicar se rechaza', (await RS.leer(FR.armar({ base: 'otra' }))).error === 'no_es_respaldo');
+      ok('si una tabla no trae lo que dice el manifiesto, se rechaza entero', (await RS.leer(FR.armar({ manifiesto: { abonocliente: 4 } }))).error === 'respaldo_incompleto');
+      const roto = FR.armar(); roto.fill(0x41, 600, 700);
+      ok('un respaldo dañado se rechaza', !!(await RS.leer(roto)).error);
+      ok('el lector no toca la base ni la red', !/require\(['"](\.\/db|sequelize|https?)['"]\)/.test(fs.readFileSync(path.join(__dirname, 'src/sicar-respaldo.js'), 'utf8')));
+
+      // Por la API, en una empresa aparte
+      const C = await mk(`sit-fz-c-${STAMP}`);
+      const dirC = await user(C, 'director'), conC = await user(C, 'contador');
+      const [[cuC]] = await db.query("INSERT INTO fz_cuentas (tenant_id,nombre,saldo_inicial,fecha_saldo) VALUES (:t,'Banco C',1000,'2026-11-01') RETURNING id", { replacements: { t: C } });
+      await db.query("INSERT INTO fz_movimientos (tenant_id,cuenta_id,fecha,concepto,monto,origen) VALUES (:t,:c,'2026-11-05','Depósito',500,'importado')", { replacements: { t: C, c: cuC.id } });
+      const [[kMano]] = await db.query("INSERT INTO fz_clientes (tenant_id,nombre) VALUES (:t,'Cliente de la app') RETURNING id", { replacements: { t: C } });
+      const [[docMano]] = await db.query("INSERT INTO fz_cxc (tenant_id,cliente_id,folio,fecha,vencimiento,total) VALUES (:t,:k,'MANO-1','2026-11-01','2026-12-01',99) RETURNING id", { replacements: { t: C, k: kMano.id } });
+      const subirR = (cookie, buf, name) => req('POST', '/sicar/respaldo', { cookie, raw: multipart({}, { name: name || 'respaldo_sicar-261201.sr', type: 'application/octet-stream', data: buf }) });
+      const esperar = async (cookie, id) => { for (let i = 0; i < 100; i++) { const r = await req('GET', '/sicar/respaldo/' + id, { cookie }); if (r.json && r.json.estado !== 'procesando') return r.json; await new Promise((ok2) => setTimeout(ok2, 200)); } return {}; };
+      ok('el contador no puede subir un respaldo', (await subirR(conC.cookie, FR.armar())).status === 403);
+      ok('un archivo que no es ZIP se rechaza al subirlo', (await subirR(dirC.cookie, Buffer.from('x'.repeat(200)))).json.error === 'no_es_respaldo');
+      const s1 = await subirR(dirC.cookie, FR.armar());
+      ok('subir el respaldo responde 202 y corre en segundo plano', s1.status === 202 && !!s1.json.id);
+      const r1 = await esperar(dirC.cookie, s1.json.id);
+      ok('el respaldo queda cargado con sus totales', r1.estado === 'listo' && r1.totales.cxc_pendiente === 548000 && r1.fecha_respaldo === '2026-12-01', JSON.stringify(r1));
+      const pend = async (tabla, pagos, fk) => (await q(`SELECT x.sicar_ref, x.estado, x.total, ${tabla === 'fz_cxc' ? 'x.compromiso_fecha::text' : 'NULL'} AS compromiso, x.total - COALESCE((SELECT SUM(monto) FROM ${pagos} a WHERE a.${fk}=x.id AND a.tenant_id=x.tenant_id),0) AS pend FROM ${tabla} x WHERE x.tenant_id=:t AND x.sicar_ref IS NOT NULL ORDER BY x.sicar_ref`, { t: C }));
+      let cx = await pend('fz_cxc', 'fz_cxc_abonos', 'cxc_id');
+      ok('por cobrar: 3 documentos (el cancelado no entra) y los saldos de SICAR', cx.length === 3 && Number(cx.find((x) => x.sicar_ref === 'ccl:2').pend) === 2000 && cx.find((x) => x.sicar_ref === 'ccl:1').estado === 'pagada');
+      const tab = (await req('GET', '/tablero', { cookie: dirC.cookie })).json;
+      ok('el tablero ya ve lo que te deben (548,000 de SICAR + 9,900 capturado a mano)', !!tab && JSON.stringify(tab).includes('557900'));
+      const cats = (await req('GET', '/clientes', { cookie: dirC.cookie })).json;
+      ok('el catálogo muestra el saldo de cada cliente (sin reportes)', cats.find((c) => c.nombre === 'Obra D\'Ángel').saldo_sicar === 348000);
+      ok('el banco no se tocó', (await q('SELECT COUNT(*)::int AS n FROM fz_movimientos WHERE tenant_id=:t', { t: C }))[0].n === 1 && Number((await q('SELECT saldo_inicial FROM fz_cuentas WHERE id=:i', { i: cuC.id }))[0].saldo_inicial) === 1000);
+      ok('lo capturado a mano no se toca', (await q('SELECT COUNT(*)::int AS n FROM fz_cxc WHERE id=:i AND sicar_ref IS NULL', { i: docMano.id }))[0].n === 1);
+      ok('otra empresa no ve el respaldo (404)', (await req('GET', '/sicar/respaldo/' + s1.json.id, { cookie: dirB.cookie })).status === 404);
+      ok('otra empresa no recibió nada', (await q("SELECT COUNT(*)::int AS n FROM fz_cxc WHERE tenant_id=:t AND sicar_ref IS NOT NULL", { t: B }))[0].n === 0);
+      ok('el mismo archivo otra vez no se vuelve a cargar', (await subirR(dirC.cookie, FR.armar())).json.ya_estaba === true);
+      // Lo que el usuario hizo en la app se conserva
+      await db.query("UPDATE fz_cxc SET compromiso_fecha='2026-12-20' WHERE tenant_id=:t AND sicar_ref='ccl:4'", { replacements: { t: C } });
+      await db.query("UPDATE fz_cxp SET estado='aprobada', fecha_programada='2026-12-05', aprobado_por=:u, aprobado_at=NOW() WHERE tenant_id=:t AND sicar_ref='cpr:2'", { replacements: { t: C, u: dirC.id } });
+      // Día siguiente: un abono nuevo, el crédito 4 cambia de total, el pago aprobado cambia de total, una compra nueva
+      const dia2 = FR.armar({ fecha: '2026-12-02', cambios: (D) => {
+        D.abonocliente.push([4, '2026-12-01 10:00:00', '1000.00', '', 1, 4, 4, null]);
+        D.creditoproveedor[1][2] = '7500.00';
+        D.compra.push([5, 'A-103', '', '2026-12-01 08:00:00', '1500.00', 0, 1, 2, 1]);
+        D.creditoproveedor.push([3, '2026-12-31', '1500.00', '', 1, 2, 5]);
+        D.abonocliente[1][4] = -1; // el abono de 320 se canceló en SICAR
+      } });
+      const r2 = await esperar(dirC.cookie, (await subirR(dirC.cookie, dia2, 'respaldo_sicar-261202.sr')).json.id);
+      ok('el respaldo del día siguiente se carga', r2.estado === 'listo' && r2.conteo.cxc_nuevos === 0, JSON.stringify(r2.conteo || r2));
+      cx = await pend('fz_cxc', 'fz_cxc_abonos', 'cxc_id');
+      ok('no duplica: siguen 3 por cobrar', cx.length === 3);
+      ok('el abono nuevo baja el saldo y el cancelado se quita', Number(cx.find((x) => x.sicar_ref === 'ccl:4').pend) === 2480 && Number(cx.find((x) => x.sicar_ref === 'ccl:2').pend) === 2320);
+      ok('la fecha prometida que puso el usuario se conserva', cx.find((x) => x.sicar_ref === 'ccl:4').compromiso === '2026-12-20');
+      const cp = await pend('fz_cxp', 'fz_cxp_pagos', 'cxp_id');
+      const cp2 = (await q("SELECT estado, aprobado_por FROM fz_cxp WHERE tenant_id=:t AND sicar_ref='cpr:2'", { t: C }))[0];
+      ok('un pago aprobado cuyo total cambió en SICAR regresa a programada', cp2.estado === 'programada' && cp2.aprobado_por === null);
+      ok('la compra nueva a crédito entra', cp.length === 3 && Number(cp.find((x) => x.sicar_ref === 'cpr:3').pend) === 1500);
+      ok('el historial no se duplica y trae la compra nueva', (await q("SELECT COUNT(*)::int AS n FROM fz_sicar_docs WHERE tenant_id=:t AND clave LIKE 'r:%'", { t: C }))[0].n === 21);
+      const viejo = await esperar(dirC.cookie, (await subirR(dirC.cookie, FR.armar({ fecha: '2026-11-30' }), 'viejo.sr')).json.id);
+      ok('un respaldo más viejo que el último se rechaza', viejo.estado === 'error' && viejo.error === 'mas_viejo');
+      const otra = await esperar(dirC.cookie, (await subirR(dirC.cookie, FR.armar({ fecha: '2026-12-03', empresa: 'OTRA SA' }), 'otra.sr')).json.id);
+      ok('un respaldo de otra empresa de SICAR se rechaza', otra.estado === 'error' && otra.error === 'otra_empresa');
+      ok('con respaldo, los reportes sueltos de SICAR se rechazan (no contar dos veces)', (await req('POST', '/sicar/importar', { cookie: dirC.cookie, raw: multipart({ aplicar: '1' }, { name: 'pp.csv', data: ['Reporte de Créditos a Clientes', 'Tipo:,No,Estado:,Por Pagar', 'No. Cli,Nombre,Teléfono,Celular,Saldo', '99,CLIENTE UNO,,,"$ 1,000.50"', ',Total :,,,"$ 1,000.50"'].join('\n') }) })).json.error === 'usa_respaldo');
+    }
+
     console.log('\nUsuarios');
     const nu = await req('POST', '/usuarios', { cookie: dirA.cookie, body: { email: `sit-fz-new-${STAMP}@example.test`, role: 'capturista' } });
     ok('alta con contraseña temporal mostrada una vez', nu.status === 201 && nu.json.password_temporal.length === 14);

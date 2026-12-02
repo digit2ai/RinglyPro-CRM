@@ -33,6 +33,7 @@ const schema = require('./schema');
 const E = require('./engine');
 const S = require('./sicar');
 const SI = require('./sicar-import');
+const SR = require('./sicar-respaldo-aplicar');
 const H = require('./hallazgos');
 
 const router = express.Router();
@@ -336,6 +337,17 @@ for (const [name, spec] of Object.entries(CAT)) {
       const mapa = async (id) => new Map(id ? (await sel('SELECT LOWER(parte) AS n, saldo FROM fz_sicar_saldos WHERE tenant_id=:t AND import_id=:i', { t: req.tenant, i: id })).map((x) => [x.n, E.toC(x.saldo)]) : []);
       const [ms, mv] = f ? await Promise.all([mapa(f.import_id), mapa(f.vencidos_import_id)]) : [new Map(), new Map()];
       for (const r of rows) { const k = String(r.nombre).toLowerCase(); r.saldo_sicar = ms.has(k) ? ms.get(k) : null; r.vencido_sicar = mv.has(k) ? mv.get(k) : (f && f.vencidos_import_id && ms.has(k) ? 0 : null); }
+      if (!f) {
+        // Sin foto de reportes: el saldo sale de los documentos (el respaldo de SICAR los trae todos).
+        const d = name === 'clientes' ? { t: 'fz_cxc', p: 'fz_cxc_abonos', fk: 'cxc_id', c: 'cliente_id' } : { t: 'fz_cxp', p: 'fz_cxp_pagos', fk: 'cxp_id', c: 'proveedor_id' };
+        const hoy = hoyMx();
+        const sal = await sel(`SELECT x.${d.c} AS id, SUM(GREATEST(x.total - COALESCE(a.s,0),0)) AS saldo,
+            SUM(CASE WHEN x.vencimiento < :h THEN GREATEST(x.total - COALESCE(a.s,0),0) ELSE 0 END) AS vencido
+          FROM ${d.t} x LEFT JOIN (SELECT ${d.fk} AS id, SUM(monto) AS s FROM ${d.p} WHERE tenant_id=:t GROUP BY 1) a ON a.id=x.id
+          WHERE x.tenant_id=:t AND x.estado NOT IN ('pagada','cancelada') GROUP BY 1`, { t: req.tenant, h: hoy });
+        const m = new Map(sal.map((x) => [x.id, x]));
+        for (const r of rows) { const x = m.get(r.id); r.saldo_sicar = x ? E.toC(x.saldo) : 0; r.vencido_sicar = x ? E.toC(x.vencido) : 0; }
+      }
     }
     res.json(rows);
   });
@@ -1181,6 +1193,9 @@ const SICAR_AYUDA = {
 };
 /** Un solo camino para revisar y aplicar: la revisión corre lo mismo y se deshace al final. */
 async function correrSicar(req, rep, buf, nombre, { aplicar, origen }) {
+  // Con el respaldo diario, los reportes sueltos contarían dos veces las mismas ventas y saldos.
+  if (await one("SELECT 1 FROM fz_sicar_imports WHERE tenant_id=:t AND tipo='respaldo' AND resumen->>'estado'='listo' LIMIT 1", { t: req.tenant }))
+    return { error: 'usa_respaldo', ayuda: 'Ya cargas el respaldo diario de SICAR (.sr), que trae todo: ventas, compras, créditos, abonos e inventario. Este reporte ya no hace falta; sube el respaldo más reciente.' };
   const meta = { archivo: str(nombre, 200) || null, sha256: crypto.createHash('sha256').update(buf).digest('hex'), origen, hoy: hoyMx() };
   const ctx = { exec, sel, one, tenant: req.tenant, user: req.user, waNumero, config };
   const ya = await one('SELECT id, created_at FROM fz_sicar_imports WHERE tenant_id=:t AND sha256=:h ORDER BY id DESC LIMIT 1', { t: req.tenant, h: meta.sha256 });
@@ -1205,7 +1220,9 @@ async function importarSicar(req, res, { aplicar, origen }) {
   if (leido.error) return res.status(415).json({ error: leido.error, ayuda: SICAR_AYUDA[leido.error] });
   const rep = S.leer(leido.pages);
   if (rep.error) return res.status(400).json({ error: rep.error, tipo: rep.tipo || null, ayuda: SICAR_AYUDA[rep.error] || rep.ayuda });
-  res.json(await correrSicar(req, rep, req.file.buffer, nombreArchivo(req.file.originalname), { aplicar, origen }));
+  const out = await correrSicar(req, rep, req.file.buffer, nombreArchivo(req.file.originalname), { aplicar, origen });
+  if (out.error) return res.status(409).json(out);
+  res.json(out);
 }
 api.post('/sicar/importar', (req, res, next) => sicarUpload.single('archivo')(req, res, next), async (req, res) => {
   const aplicar = req.body && (req.body.aplicar === '1' || req.body.aplicar === 'true');
@@ -1271,6 +1288,80 @@ async function sicarResumenDe(tenant, query) {
     inventario, articulos });
 }
 api.get('/sicar/resumen', async (req, res) => res.json(await sicarResumenDe(req.tenant, req.query)));
+
+/* ── Respaldo de SICAR (.sr): la base completa, todos los días ─────────── */
+// El archivo pesa ~30 MB y crece; Cloudflare corta a 100 MB. Se lee en un hilo aparte y se aplica en
+// segundo plano (la página pregunta cada pocos segundos): el proxy corta a ~100 s.
+const RESPALDO_MB = 95;
+const respaldoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: RESPALDO_MB * 1024 * 1024, files: 1 } });
+const RESPALDO_AYUDA = {
+  no_es_respaldo: 'Este archivo no es un respaldo de SICAR. Sube el archivo que termina en .sr, tal como lo guarda SICAR (Procesos → Respaldos → Respaldar).',
+  respaldo_danado: 'El respaldo está dañado o incompleto (quizá no terminó de copiarse). Haz un respaldo nuevo en SICAR y súbelo otra vez.',
+  respaldo_incompleto: 'El respaldo no trae todas las tablas que dice traer (puede haberse cortado al copiarlo). Haz un respaldo nuevo en SICAR y súbelo otra vez.',
+  respaldo_muy_grande: 'El respaldo es demasiado grande para leerlo. Avísanos para revisarlo.',
+  otra_empresa: 'Este respaldo es de otra empresa en SICAR. Sube el respaldo de tu empresa.',
+  mas_viejo: 'Ya se cargó un respaldo más reciente. Sube el del día de hoy.',
+  interrumpido: 'La carga se interrumpió (el servidor se reinició). Vuelve a subir el respaldo; nada se duplica.',
+  error: 'No se pudo guardar el respaldo en este momento. Vuelve a subirlo en unos minutos; nada se duplica.'
+};
+function leerRespaldoEnHilo(buf) {
+  if (module.exports._leerRespaldo) return module.exports._leerRespaldo(buf);
+  const { Worker } = require('worker_threads');
+  return new Promise((resolve) => {
+    const w = new Worker(path.join(__dirname, 'respaldo-worker.js'), { workerData: { buf, hoy: hoyMx() }, env: {}, resourceLimits: { maxOldGenerationSizeMb: 1024 } });
+    let fin = false;
+    const done = (r) => { if (fin) return; fin = true; clearTimeout(timer); w.terminate().catch(() => {}); resolve(r); };
+    const timer = setTimeout(() => done({ error: 'respaldo_danado' }), 180000);
+    w.once('message', done);
+    w.once('error', () => done({ error: 'respaldo_danado' }));
+    w.once('exit', () => done({ error: 'respaldo_danado' }));
+  });
+}
+async function procesarRespaldo(req, importId, buf, meta) {
+  const marca = (r) => exec("UPDATE fz_sicar_imports SET resumen=:r, filas=:f, hasta=:h, cuadra=:c WHERE id=:i AND tenant_id=:t",
+    { r: JSON.stringify(r), f: r.filas || 0, h: r.fecha_respaldo || null, c: r.estado === 'listo', i: importId, t: req.tenant });
+  try {
+    const d = await leerRespaldoEnHilo(buf);
+    if (d.error) { await marca({ estado: 'error', error: d.error, tablas: d.tablas || null }); return; }
+    const prev = await one("SELECT resumen FROM fz_sicar_imports WHERE tenant_id=:t AND tipo='respaldo' AND resumen->>'estado'='listo' ORDER BY id DESC LIMIT 1", { t: req.tenant });
+    if (prev && prev.resumen.empresa && d.empresa && prev.resumen.empresa !== d.empresa) { await marca({ estado: 'error', error: 'otra_empresa', empresa: d.empresa }); return; }
+    if (prev && prev.resumen.fecha_respaldo && d.fecha && d.fecha < prev.resumen.fecha_respaldo) { await marca({ estado: 'error', error: 'mas_viejo', fecha_respaldo: d.fecha }); return; }
+    const ctx = { exec, sel, tenant: req.tenant, user: req.user, waNumero, importId };
+    const conteo = await db.transaction((t) => SR.aplicar(ctx, d.plan, { ...meta, fecha: d.fecha }, t));
+    const tot = d.plan.totales;
+    await marca({ estado: 'listo', empresa: d.empresa, fecha_respaldo: d.fecha, version: d.version, conteo, totales: tot, filas: d.plan.docs.length,
+      tablas: d.cuadra.length, terminado: new Date().toISOString() });
+    audit(req, 'sicar_respaldo', `${meta.archivo || ''} ${d.fecha}: ${JSON.stringify(conteo)}`);
+  } catch (e) {
+    console.error('[forzza] respaldo', e && e.message);
+    await marca({ estado: 'error', error: 'error' }).catch(() => {});
+  }
+}
+api.post('/sicar/respaldo', (req, res, next) => respaldoUpload.single('archivo')(req, res, (e) => (e ? res.status(413).json({ error: 'archivo_muy_grande', ayuda: `El archivo pasa de ${RESPALDO_MB} MB. Avísanos para revisarlo.` }) : next())), async (req, res) => {
+  const f = req.file;
+  if (!f || !f.buffer || f.buffer.length < 100) return res.status(400).json({ error: 'falta_archivo' });
+  if (f.buffer.readUInt32LE(0) !== 0x04034b50) return res.status(415).json({ error: 'no_es_respaldo', ayuda: RESPALDO_AYUDA.no_es_respaldo });
+  const sha = crypto.createHash('sha256').update(f.buffer).digest('hex');
+  const ya = await one("SELECT id FROM fz_sicar_imports WHERE tenant_id=:t AND tipo='respaldo' AND sha256=:h AND resumen->>'estado' IN ('listo','procesando') ORDER BY id DESC LIMIT 1", { t: req.tenant, h: sha });
+  if (ya) return res.status(200).json({ id: ya.id, ya_estaba: true });
+  const corriendo = await one("SELECT id FROM fz_sicar_imports WHERE tenant_id=:t AND tipo='respaldo' AND resumen->>'estado'='procesando' AND created_at > NOW() - INTERVAL '15 minutes' LIMIT 1", { t: req.tenant });
+  if (corriendo) return res.status(409).json({ error: 'en_proceso', id: corriendo.id, ayuda: 'Ya se está cargando un respaldo. Espera a que termine.' });
+  const archivo = str(nombreArchivo(f.originalname), 200) || 'respaldo.sr';
+  const [r] = await exec(`INSERT INTO fz_sicar_imports (tenant_id,tipo,archivo,sha256,origen,filas,resumen,created_by) VALUES (:t,'respaldo',:a,:h,'manual',0,:r,:u) RETURNING id`,
+    { t: req.tenant, a: archivo, h: sha, r: JSON.stringify({ estado: 'procesando' }), u: req.user.id });
+  const id = r[0].id;
+  res.status(202).json({ id, estado: 'procesando' });
+  const buf = f.buffer; req.file = null;
+  setImmediate(() => procesarRespaldo(req, id, buf, { archivo, sha256: sha }));
+});
+api.get('/sicar/respaldo/:id', async (req, res) => {
+  const id = intId(req.params.id);
+  const r = id && (await one("SELECT id, archivo, created_at, resumen FROM fz_sicar_imports WHERE id=:id AND tenant_id=:t AND tipo='respaldo'", { id, t: req.tenant }));
+  if (!r) return res.status(404).json({ error: 'not_found' });
+  const z = r.resumen || {};
+  if (z.estado === 'procesando' && new Date(r.created_at) < Date.now() - 15 * 60000) Object.assign(z, { estado: 'error', error: 'interrumpido' });
+  res.json({ id: r.id, archivo: r.archivo, creado: r.created_at, ...z, ayuda: z.estado === 'error' ? RESPALDO_AYUDA[z.error] || RESPALDO_AYUDA.error : null });
+});
 
 /* ── Subir archivos: todos juntos, cada uno se reconoce solo (como app.synthexsai.com) ── */
 const cargarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 12 } });
@@ -1341,6 +1432,7 @@ api.post('/cargar', (req, res, next) => cargarUpload.array('archivos', 12)(req, 
     try {
       if (it.tipo === 'sicar') {
         const r = await correrSicar(req, it._rep, it._buf, it.archivo, { aplicar, origen: 'manual' });
+        if (r.error) { Object.assign(it, { estado: 'rechazado', motivo: r.ayuda }); continue; }
         it.resultado = { conteo: r.conteo, cuadra: r.cuadra, total_impreso: r.total_impreso, total_leido: r.total_leido, n_errores: r.n_errores, filtros: r.filtros, archivo_ya_importado: r.archivo_ya_importado };
       } else if (it.tipo === 'banco') {
         const cta = cuentas.find((x) => x.id === it.cuenta_id);
