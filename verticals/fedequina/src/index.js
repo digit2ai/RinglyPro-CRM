@@ -100,6 +100,9 @@ router.get('/health', async (req, res) => {
   let dbOk = false; try { await whenReady(); await sel('SELECT 1 AS ok'); dbOk = true; } catch (_) {}
   res.json({ service: 'fedequina', ok: dbOk && !!SECRET, database: dbOk, signing_secret: !!SECRET, tenant: TENANT });
 });
+// Presentación narrada (pública, sin sesión). VA ANTES del static: public/presentacion/ es la carpeta de
+// capturas y el static redirigiría la página a /presentacion/. Las imágenes van con ruta absoluta.
+router.get(['/presentacion', '/presentacion.html'], (req, res) => { res.set('Cache-Control', 'no-cache'); res.sendFile(path.join(__dirname, '..', 'public', 'presentacion.html')); });
 router.use(express.static(path.join(__dirname, '..', 'public'), { index: false }));
 router.get('/', (req, res) => { res.set('Cache-Control', 'no-cache'); res.sendFile(path.join(__dirname, '..', 'public', 'app.html')); });
 
@@ -209,7 +212,7 @@ async function fichaJuez(judgeId, q, opts = {}) {
   const porAndar = [];
   for (const g of engine.GAITS) {
     const s = (await store.statsJueces(TENANT, { judge_id: judgeId, temporada, seccion: g.code }))[0];
-    porAndar.push({ seccion: g.code, nombre: g.nombre, ...(s || {}) });
+    porAndar.push({ ...(s || {}), seccion: g.code, nombre: g.nombre });
   }
   const expos = await sel(`SELECT e.id,e.nombre,e.fecha_inicio,e.texto_fechas_original FROM fq_expositions e
     WHERE e.tenant_id=:t AND EXISTS (SELECT 1 FROM fq_category_judges cj JOIN fq_categories c ON c.id=cj.category_id WHERE c.exposition_id=e.id AND cj.judge_id=:j)
@@ -217,7 +220,7 @@ async function fichaJuez(judgeId, q, opts = {}) {
   const tendencia = [];
   for (const e of expos) {
     const s = (await store.statsJueces(TENANT, { judge_id: judgeId, exposition_id: e.id }))[0];
-    tendencia.push({ exposition_id: e.id, nombre: e.nombre, fecha: e.fecha_inicio, ...(s || {}) });
+    tendencia.push({ ...(s || {}), exposition_id: e.id, nombre: e.nombre, fecha: e.fecha_inicio });
   }
   const peores = await sel(`SELECT c.id AS category_id, e.id AS exposition_id, e.nombre AS exposicion, c.numero_categoria, c.gait_code, c.video_url,
       SUM(jp.desviacion)::int AS desviacion, COUNT(*)::int AS filas

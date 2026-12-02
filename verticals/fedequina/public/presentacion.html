@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0c1a14">
+<title>Fedequinas · Sistema de Evaluación de Jueces</title>
+<link rel="icon" href="/fedequina/favicon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#0c1a14;--bg2:#13271e;--card:#183126;--line:rgba(170,205,185,.2);--ink:#f2f6f3;--ink2:#cbd9d1;--mut:#9fb4a8;
+  --acc:#d4a548;--acc2:#e8c57e;--grn:#6fcf8a;--red:#f08a7e;--blu:#7fb2ea}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#07110c;color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+body{overflow:hidden}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#stage{position:relative;width:1280px;height:720px;flex:0 0 auto;transform-origin:center center;overflow:hidden;
+  background:radial-gradient(1000px 600px at 82% -12%,#3a3216 0%,transparent 58%),linear-gradient(180deg,var(--bg2),var(--bg))}
+.slide{position:absolute;left:0;top:0;width:1280px;height:626px;padding:34px 52px 0;display:none}
+.slide.on{display:block}
+.eyebrow{font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:var(--acc);font-weight:700;margin:0 0 10px}
+h1{font-size:56px;line-height:1.05;margin:0 0 18px;font-weight:800;letter-spacing:-.01em}
+h2{font-size:33px;line-height:1.12;margin:0 0 14px;font-weight:800;letter-spacing:-.01em}
+h3{font-size:18px;margin:0 0 6px;font-weight:700}
+p{margin:0 0 12px;font-size:19px;line-height:1.5;color:var(--ink2)}
+.acc{color:var(--acc)} .grn{color:var(--grn)}
+.lead{font-size:22px;max-width:900px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(2,1fr)} .g3{grid-template-columns:repeat(3,1fr)} .g4{grid-template-columns:repeat(4,1fr)} .g5{grid-template-columns:repeat(5,1fr)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.card p{font-size:15.5px;margin:0;line-height:1.45}
+.big{font-size:40px;font-weight:800;color:var(--acc2);line-height:1.1;margin-bottom:4px}
+.num{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9px;background:rgba(212,165,72,.18);color:var(--acc);font-weight:800;margin-bottom:8px}
+ul{margin:0;padding:0;list-style:none}
+li{position:relative;padding:0 0 10px 22px;font-size:17px;line-height:1.42;color:var(--ink2)}
+li::before{content:"";position:absolute;left:0;top:9px;width:8px;height:8px;border-radius:50%;background:var(--acc)}
+li b,p b{color:var(--ink)}
+.sim{display:grid;grid-template-columns:760px 1fr;gap:28px;align-items:start}
+.sim.tel{grid-template-columns:auto 1fr;gap:34px}
+.shot{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#000;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.shot .bar{display:flex;align-items:center;gap:6px;padding:7px 12px;background:#0a1510;font-size:12px;color:var(--mut)}
+.shot .bar i{width:9px;height:9px;border-radius:50%;background:#2f4a3c;display:inline-block}
+.shot .bar span{margin-left:8px}
+.shot img{display:block;width:100%;height:auto}
+.shot.cut{max-height:520px} .shot.cut img{object-fit:cover;object-position:top}
+.phone{width:258px;border-radius:34px;padding:10px;background:#040a07;border:2px solid #2a4236;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.phone img{display:block;width:100%;border-radius:24px;max-height:520px;object-fit:cover;object-position:top}
+.tag{display:inline-block;font-size:11.5px;letter-spacing:.14em;font-weight:700;text-transform:uppercase;border:1px solid rgba(212,165,72,.5);color:var(--acc);border-radius:999px;padding:5px 11px;margin:0 0 12px}
+.sim h2{font-size:28px}
+.sim li{font-size:16.3px}
+.key{margin-top:8px;border-left:3px solid var(--acc);padding:8px 0 8px 14px;font-size:16.3px;color:var(--ink);line-height:1.42}
+.brand{position:absolute;right:52px;top:34px;font-size:12.5px;letter-spacing:.18em;color:var(--mut);font-weight:700}
+.brand b{color:var(--ink)}
+.pill{display:inline-block;border-radius:999px;background:rgba(212,165,72,.16);color:var(--acc2);font-weight:700;font-size:15px;padding:7px 16px;margin:0 8px 8px 0}
+.flow{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-top:18px}
+.step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 12px 14px;position:relative}
+.step b{display:block;font-size:15.5px;color:var(--ink);margin:4px 0 4px}
+.step span{font-size:13.5px;color:var(--ink2);line-height:1.35;display:block}
+.step .n{font-size:12px;font-weight:800;color:var(--acc);letter-spacing:.1em}
+.step:not(:last-child)::after{content:"›";position:absolute;right:-9px;top:38%;color:var(--acc);font-size:22px;font-weight:800}
+.nota{background:rgba(212,165,72,.12);border:1px solid rgba(212,165,72,.4);border-radius:12px;padding:14px 18px;font-size:18px;color:var(--ink);line-height:1.45}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+#dock{position:absolute;left:0;right:0;bottom:0;height:94px;background:rgba(5,12,8,.93);border-top:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 22px}
+#orb{flex:0 0 46px;width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff1cf,#d4a548 48%,#5a4210)}
+#orb.sp{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(212,165,72,.5)}70%{box-shadow:0 0 0 16px rgba(212,165,72,0)}100%{box-shadow:0 0 0 0 rgba(212,165,72,0)}}
+#cap{flex:1;min-width:0;font-size:15px;line-height:1.4;color:var(--ink);max-height:64px;overflow:hidden}
+#cap small{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--acc);font-weight:700;margin-bottom:2px}
+.ctl{display:flex;gap:8px;align-items:center;flex:0 0 auto}
+.ctl button{width:44px;height:44px;line-height:1;border-radius:50%;border:1px solid var(--line);background:#11231a;color:var(--ink);font-size:15px;cursor:pointer;font-family:inherit;font-weight:700}
+.ctl button:hover{border-color:var(--acc)}
+#cnt{font-size:13px;color:var(--mut);min-width:54px;text-align:center}
+#prog{position:absolute;left:0;top:-2px;height:2px;background:var(--acc);width:0;transition:width .3s linear}
+.btn{display:inline-block;background:var(--acc);color:#241a04;font-weight:800;font-size:17px;border-radius:999px;padding:14px 26px;text-decoration:none;border:0;cursor:pointer;font-family:inherit}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+#gate{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(5,12,8,.86);padding:30px}
+#gate p{max-width:600px;font-size:17px}
+#gate.off{display:none}
+@media (max-width:820px){
+  body{overflow:auto}
+  #wrap{position:static;display:block}
+  #stage{width:100%;height:auto;min-height:100vh;transform:none!important;padding-bottom:150px}
+  .slide{position:static;width:100%;height:auto;padding:26px 18px 6px}
+  .brand{position:static;margin-bottom:14px}
+  h1{font-size:34px} h2,.sim h2{font-size:24px} p,.lead{font-size:17px}
+  .g2,.g3,.g4,.g5,.sim,.sim.tel,.flow,.duo{grid-template-columns:1fr}
+  .step::after{display:none}
+  .phone{margin:0 auto}
+  .shot.cut{max-height:none}
+  #dock{position:fixed;height:auto;min-height:92px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));flex-wrap:wrap;gap:10px}
+  #orb{flex-basis:36px;width:36px;height:36px}
+  #cap{flex:1 1 60%;font-size:13.5px;max-height:58px}
+  .ctl{width:100%;justify-content:center}
+  #gate{position:fixed}
+}
+@media (prefers-reduced-motion:reduce){#orb.sp{animation:none}}
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage">
+
+<section class="slide on" data-t="Bienvenida">
+  <div class="brand"><b>DIGIT2AI</b> · FEDEQUINAS</div>
+  <p class="eyebrow" style="margin-top:80px">Federación Colombiana de Asociaciones Equinas</p>
+  <h1>Sistema de Evaluación<br><span class="acc">de Jueces</span></h1>
+  <p class="lead">Las tablillas de cada categoría, el cómputo, el resultado oficial y la desviación de cada juez, en un solo lugar y sin armar el Excel a mano.</p>
+  <p style="margin-top:22px"><span class="pill">aiagent.ringlypro.com/fedequina</span><span class="pill">Funciona desde el teléfono</span><span class="pill">Español e inglés</span></p>
+  <p style="margin-top:28px;font-size:15px;color:var(--mut)">Narrada por Dalia, la voz de Digit2AI. Todas las pantallas muestran <b>datos de ejemplo</b>: jueces y exposiciones ficticios, no información real de Fedequinas.</p>
+</section>
+
+<section class="slide" data-t="Por qué">
+  <p class="eyebrow">01 · Por qué</p>
+  <h2>Hoy la evaluación de jueces vive en un Excel armado a mano</h2>
+  <div class="grid g3" style="margin-top:18px">
+    <div class="card"><div class="num">1</div><h3>Mucho trabajo manual</h3><p>Una hoja por exposición, fórmulas copiadas, la TABLA DE DATOS sumada a mano al final de cada temporada.</p></div>
+    <div class="card"><div class="num">2</div><h3>Lo que no queda escrito</h3><p>Las comparaciones y los desempates A-B-C no se registran, así que después no se puede explicar por qué un resultado no sigue los puntos.</p></div>
+    <div class="card"><div class="num">3</div><h3>Nombres que no cuadran</h3><p>Un mismo juez aparece escrito de varias formas, y sus cifras quedan partidas en dos o tres filas.</p></div>
+  </div>
+  <p class="key" style="margin-top:22px">El sistema no cambia el reglamento ni la forma de juzgar: captura lo que ya ocurre en pista y hace las cuentas con las mismas reglas.</p>
+</section>
+
+<section class="slide" data-t="El flujo">
+  <p class="eyebrow">02 · El flujo de una categoría</p>
+  <h2>De las tablillas al indicador de cada juez</h2>
+  <div class="flow">
+    <div class="step"><span class="n">1</span><b>Formato A</b><span>Cada juez anota sus ejemplares. Pasa el que incluya cualquiera.</span></div>
+    <div class="step"><span class="n">2</span><b>F1 y comparación</b><span>F1 solo si quedan más de 8. Comparación con dos jueces de acuerdo.</span></div>
+    <div class="step"><span class="n">3</span><b>F-2</b><span>Cada juez ordena del 1.º al 5.º.</span></div>
+    <div class="step"><span class="n">4</span><b>Cómputo</b><span>Se suman los puestos. Un empate pide desempate A-B-C.</span></div>
+    <div class="step"><span class="n">5</span><b>Resultado oficial</b><span>Es la fuente de verdad. Si no sigue los puntos, se registra el motivo.</span></div>
+    <div class="step"><span class="n">6</span><b>Desviación</b><span>Diferencia entre el puesto oficial y el que dio cada juez.</span></div>
+  </div>
+  <div class="nota" style="margin-top:26px">La desviación mide concordancia con el resultado oficial; no determina por sí sola si un juez acertó. Esta nota aparece en cada pantalla y en cada informe.</div>
+</section>
+
+<section class="slide" data-t="Entrar y roles">
+  <div class="sim tel">
+    <div class="phone"><img src="/fedequina/presentacion/tel-menu.jpg" alt="Menú en el teléfono"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">03 · Entrar</p>
+      <h2>Cada quien ve lo que le toca</h2>
+      <ul>
+        <li><b>Administrador:</b> crea usuarios, importa el Excel, confirma nombres de jueces y cambia las reglas.</li>
+        <li><b>Digitador:</b> captura las tablillas en pista, desde el teléfono. No ve los indicadores de los jueces.</li>
+        <li><b>Auditor:</b> el comité ve todo, sin modificar nada.</li>
+        <li><b>Juez:</b> ve solamente su propia ficha. Nunca el detalle de otro juez.</li>
+      </ul>
+      <p class="key">Cada cuenta nueva recibe una contraseña temporal que se muestra una sola vez y debe cambiarse en el primer ingreso.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Exposiciones">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Exposiciones</span></div><img src="/fedequina/presentacion/exposiciones.jpg" alt="Lista de exposiciones" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">04 · Exposiciones</p>
+      <h2>La temporada, exposición por exposición</h2>
+      <ul>
+        <li>Nombre, asociación, ciudad, fechas y grado.</li>
+        <li>El panel de jueces de cada exposición, con su letra A, B o C.</li>
+        <li>Las importadas del Excel y las capturadas en pista conviven en la misma lista.</li>
+      </ul>
+      <p class="key">Se crea la exposición una vez; después cada categoría se agrega con un toque.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Captura en pista">
+  <div class="sim tel">
+    <div class="phone"><img src="/fedequina/presentacion/tel-captura.jpg" alt="Captura del Formato A en el teléfono"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">05 · Captura en pista</p>
+      <h2>Las tablillas se digitan en el teléfono</h2>
+      <ul>
+        <li>Una tarjeta por juez: se escriben los números de ejemplar, separados por espacios.</li>
+        <li>Se puede adjuntar la foto o el escaneo de la tablilla, como soporte.</li>
+        <li>Los pasos arriba muestran dónde va la categoría: Formato A, F1, comparación, F-2, cómputo, desempate y resultado oficial.</li>
+        <li>El sistema avisa si hace falta F1: solo cuando pasan más de ocho ejemplares.</li>
+      </ul>
+      <p class="key">Un número repetido o un ejemplar que no pasó el Formato A se rechaza en el momento, no al final de la temporada.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Empate y desempate">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Categoría · Requiere desempate</span></div><img src="/fedequina/presentacion/captura-desempate.jpg" alt="Categoría que requiere desempate" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">06 · Empates</p>
+      <h2>Un empate se resuelve y queda escrito</h2>
+      <ul>
+        <li>Si dos o más ejemplares suman los mismos puntos, la categoría queda en <b>requiere desempate</b>.</li>
+        <li>Se captura el F-2 conjunto A-B-C con el orden que acuerdan los tres jueces.</li>
+        <li>El orden propuesto por puntos aparece antes de escribir el resultado oficial.</li>
+      </ul>
+      <p class="key">Hoy el Excel no guarda los desempates. Desde ahora cada uno queda registrado con la categoría.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Cómputo y resultado">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Hoja de Cómputo y Hoja de Resultados</span></div><img src="/fedequina/presentacion/captura-cerrada.jpg" alt="Hoja de cómputo y resultado oficial" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">07 · Cómputo</p>
+      <h2>El cómputo lo hace el sistema</h2>
+      <ul>
+        <li>Suma los puestos de los tres jueces: menos puntos, mejor puesto.</li>
+        <li>Un ejemplar que un juez no ubicó cuenta como el puesto siguiente al último premiado.</li>
+        <li>Se escribe el resultado oficial de la Hoja de Resultados y la categoría se cierra.</li>
+        <li>Al cerrar, se calcula la desviación de cada juez en cada ejemplar.</li>
+      </ul>
+      <p class="key">El resultado oficial nunca se cambia. El sistema solo compara contra él.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Discrepancias">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Discrepancias</span></div><img src="/fedequina/presentacion/discrepancias.jpg" alt="Lista de discrepancias" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">08 · Discrepancias</p>
+      <h2>Cuando el oficial no sigue los puntos</h2>
+      <ul>
+        <li>Si un ejemplar con más puntos queda por encima de uno con menos, la categoría queda en <b>discrepancia</b>.</li>
+        <li>Para cerrarla hay que elegir un motivo: comparación, desempate, corrección de secretaría u otro, con una nota.</li>
+        <li>Todas las discrepancias de la temporada se ven en una lista, con el caso exacto: cuál quedó encima de cuál.</li>
+      </ul>
+      <p class="key">Un empate no es una discrepancia. Solo cuenta cuando el orden oficial contradice los puntos.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Planilla">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Planilla de desviaciones</span></div><img src="/fedequina/presentacion/planilla.jpg" alt="Planilla de desviaciones de una exposición" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">09 · Planilla</p>
+      <h2>La misma planilla de siempre, sin fórmulas</h2>
+      <ul>
+        <li>Las mismas columnas del Excel actual: andar, categoría, juzgados, ejemplar, puesto, cada juez con su desviación, y la suma.</li>
+        <li>Las desviaciones se colorean: más intenso cuanto más se aleja el juez del oficial.</li>
+        <li>Se descarga en Excel con un botón.</li>
+      </ul>
+      <p class="key">Lo que antes se copiaba a mano, ahora se arma solo al cerrar cada categoría.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Panel de temporada">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Panel de temporada</span></div><img src="/fedequina/presentacion/panel.jpg" alt="Panel de temporada" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">10 · Panel de temporada</p>
+      <h2>Todos los jueces, en una sola vista</h2>
+      <ul>
+        <li>Por cada juez: <b class="acc">desviación</b>, ejemplares premiados y ejemplares juzgados, como en la TABLA DE DATOS.</li>
+        <li>Pestañas por andar: general, P1 a P5.</li>
+        <li>Filtros por temporada, exposición y rango de fechas.</li>
+        <li>Ordenado por DPE: desviación por ejemplar premiado.</li>
+      </ul>
+      <p class="key">La DPE compara justo a quien juzgó mucho con quien juzgó poco: la desviación total sola depende del volumen.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Ficha del juez">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Ficha del juez</span></div><img src="/fedequina/presentacion/ficha.jpg" alt="Ficha de un juez" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">11 · Ficha del juez</p>
+      <h2>Cuatro indicadores por juez</h2>
+      <ul>
+        <li><b>DPE:</b> desviación por ejemplar premiado.</li>
+        <li><b>Concordancia exacta:</b> en qué porcentaje dio el mismo puesto que el oficial.</li>
+        <li><b>Coincidencia del ganador:</b> en qué porcentaje eligió al mismo primer puesto.</li>
+        <li><b>Desviación total</b>, y el detalle por andar.</li>
+      </ul>
+      <p class="key">Cada juez tiene un informe en PDF listo para el comité.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Colegas y categorías">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Ficha del juez · detalle</span></div><img src="/fedequina/presentacion/ficha-2.jpg" alt="Concordancia con colegas y categorías con mayor desviación" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">12 · Para entender el número</p>
+      <h2>De dónde sale cada desviación</h2>
+      <ul>
+        <li><b>Tendencia</b> exposición por exposición.</li>
+        <li><b>Concordancia con cada colega</b> del panel: cuántas veces coincidieron en el mismo puesto.</li>
+        <li><b>Las categorías con mayor desviación</b>, con enlace a la categoría y a su video si se registró.</li>
+      </ul>
+      <p class="key">Así el comité puede revisar el caso concreto antes de sacar una conclusión.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Lo que ve un juez">
+  <div class="sim tel">
+    <div class="phone"><img src="/fedequina/presentacion/tel-mi-ficha.jpg" alt="Ficha personal de un juez en el teléfono"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">13 · Acceso para jueces</p>
+      <h2>Cada juez ve solo lo suyo</h2>
+      <ul>
+        <li>Si Fedequinas lo decide, cada juez puede tener su propia cuenta.</li>
+        <li>Ve sus indicadores y sus categorías, desde el teléfono.</li>
+        <li>No ve el panel, ni la ficha de otro juez, ni la comparación con sus colegas.</li>
+      </ul>
+      <p class="key">La evaluación de jueces es información sensible: el sistema lo hace cumplir en el servidor, no solo escondiendo botones.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Importar el Excel">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Importar Excel</span></div><img src="/fedequina/presentacion/importar.jpg" alt="Vista previa de la importación" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">14 · La temporada actual</p>
+      <h2>El Excel de desviaciones entra tal como está</h2>
+      <ul>
+        <li>Se sube el archivo de siempre: una hoja por exposición.</li>
+        <li>Primero una vista previa: exposiciones, categorías, filas y avisos. Nada se guarda hasta confirmar.</li>
+        <li>Las columnas DES. y SUMA se recalculan; lo que está a la derecha de SUMA se ignora.</li>
+        <li>Subir dos veces la misma exposición no la duplica.</li>
+      </ul>
+      <p class="key">No hay que volver a digitar la temporada 2026.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Nombres de jueces">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Jueces</span></div><img src="/fedequina/presentacion/jueces.jpg" alt="Lista de jueces con grafías por confirmar" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">15 · Un juez, un nombre</p>
+      <h2>Las distintas grafías se unen</h2>
+      <ul>
+        <li>Cada juez tiene un nombre oficial y todas las formas en que aparece escrito.</li>
+        <li>Una grafía dudosa queda <b>por confirmar</b>, a la vista del administrador.</li>
+        <li>Si dos registros son la misma persona, se fusionan con un botón.</li>
+      </ul>
+      <p class="key">Así las cifras de un juez no quedan partidas entre varias filas.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Reportes">
+  <p class="eyebrow">16 · Reportes</p>
+  <h2>Excel y PDF, con las mismas cifras del panel</h2>
+  <div class="duo" style="margin-top:12px">
+    <div class="shot cut" style="max-height:440px"><div class="bar"><i></i><i></i><i></i><span>Reportes</span></div><img src="/fedequina/presentacion/reportes.jpg" alt="Pantalla de reportes" loading="lazy"></div>
+    <div class="shot cut" style="max-height:440px"><div class="bar"><i></i><i></i><i></i><span>Informe por juez (PDF)</span></div><img src="/fedequina/presentacion/informe-pdf.jpg" alt="Informe en PDF de un juez" loading="lazy"></div>
+  </div>
+  <p class="key" style="margin-top:14px">TABLA DE DATOS de la temporada o de una exposición, planilla por exposición e informe por juez. Todos llevan la nota sobre lo que mide la desviación.</p>
+</section>
+
+<section class="slide" data-t="Reglas configurables">
+  <div class="sim">
+    <div class="shot cut"><div class="bar"><i></i><i></i><i></i><span>Ajustes</span></div><img src="/fedequina/presentacion/ajustes.jpg" alt="Ajustes de reglas" loading="lazy"></div>
+    <div><span class="tag">Datos de ejemplo</span>
+      <p class="eyebrow">17 · Reglas</p>
+      <h2>Las reglas están a la vista y se pueden ajustar</h2>
+      <ul>
+        <li>Puesto que cuenta para un ejemplar no ubicado: por defecto, el siguiente al último premiado.</li>
+        <li>Comparación: cuántos jueces y cuántos ejemplares deben coincidir.</li>
+        <li>F1 a partir de cuántos ejemplares, y cuántos puestos lleva el F-2.</li>
+      </ul>
+      <p class="key">Si Fedequinas cambia una regla, aplica a lo que se capture desde ese momento. Lo importado conserva sus puestos.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" data-t="Probado con la temporada real">
+  <p class="eyebrow">18 · Probado con los archivos de Fedequinas</p>
+  <h2>Las cifras cuadran con el Excel</h2>
+  <div class="grid g4" style="margin-top:18px">
+    <div class="card"><div class="big">24</div><p>exposiciones de la temporada 2026</p></div>
+    <div class="card"><div class="big">1.383</div><p>categorías leídas</p></div>
+    <div class="card"><div class="big">8.086</div><p>ejemplares juzgados, igual que el Excel</p></div>
+    <div class="card"><div class="big">13</div><p>categorías donde el oficial no sigue los puntos</p></div>
+  </div>
+  <ul style="margin-top:22px">
+    <li>En Rionegro, los totales de cada juez en Trote y Galope coinciden exactamente con la planilla.</li>
+    <li>Además, unas <b>160 categorías</b> tienen ejemplares empatados en puntos y no hay registro de cómo se resolvió el empate. Desde ahora, ese registro existe.</li>
+  </ul>
+</section>
+
+<section class="slide" data-t="Siguiente paso">
+  <p class="eyebrow">19 · Siguiente paso</p>
+  <h2>Empezar con la temporada 2026</h2>
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><h3 class="acc">Para arrancar</h3>
+      <ul style="margin-top:8px"><li>Cargar el Excel de desviaciones 2026.</li><li>Confirmar las grafías de los nombres de jueces.</li><li>Definir quién tendrá cuenta: administración, digitadores, comité y, si se decide, los jueces.</li></ul></div>
+    <div class="card"><h3 class="grn">Lo que sigue</h3>
+      <ul style="margin-top:8px"><li>Capturar en pista la próxima exposición, en paralelo con el Excel.</li><li>Registrar cada desempate y cada comparación.</li><li>Más adelante: leer las tablillas desde una foto.</li></ul></div>
+  </div>
+  <p style="margin-top:20px"><a class="btn" href="/fedequina/">Abrir el sistema</a> &nbsp; <button class="btn ghost" id="again">Ver de nuevo</button></p>
+  <p style="margin-top:10px;font-size:14px;color:var(--mut)">Manuel Stagg · Digit2AI · mstagg@digit2ai.com</p>
+</section>
+
+<div id="dock">
+  <div id="prog"></div>
+  <div id="orb"></div>
+  <div id="cap"><small id="capT">Dalia · Digit2AI</small><span id="capX">Pulsa iniciar para escuchar la presentación.</span></div>
+  <div class="ctl">
+    <button id="prev" aria-label="Anterior">&#8249;</button>
+    <button id="play" aria-label="Pausar o reanudar">II</button>
+    <button id="next" aria-label="Siguiente">&#8250;</button>
+    <span id="cnt">1 / 20</span>
+  </div>
+</div>
+
+<div id="gate">
+  <p class="eyebrow">Digit2AI · Fedequinas</p>
+  <h2>Sistema de Evaluación de Jueces</h2>
+  <p>Dalia te lo explica en voz alta, pantalla por pantalla. Sube el volumen y revisa que el teléfono no esté en silencio. Puedes pausar o avanzar cuando quieras.</p>
+  <p><button class="btn" id="start">Iniciar con voz</button> &nbsp; <button class="btn ghost" id="silent">Ver sin audio</button></p>
+</div>
+
+</div></div>
+
+<script>
+(function(){
+  // Presentación narrada de Fedequinas. Voz Dalia en vivo por /api/tts/edge (sin llave, sin MP3 guardados),
+  // subtítulo por frase, avance automático, teclado, columna bajo 820 px y pausa de lectura sin voz.
+  // Un texto por lámina, en orden. Cifras en palabras para que Dalia las lea bien.
+  var NARR = [
+    'Hola, soy Dalia, la voz de Digit2AI. En los próximos minutos te voy a mostrar el Sistema de Evaluación de Jueces que preparamos para Fedequinas. Reúne en un solo lugar las tablillas de cada categoría, el cómputo, el resultado oficial y la desviación de cada juez. Todas las pantallas que vas a ver tienen datos de ejemplo: los jueces y las exposiciones son ficticios.',
+    'Empecemos por el porqué. Hoy la evaluación de jueces vive en un Excel armado a mano: una hoja por exposición, fórmulas copiadas, y la tabla de datos sumada al final de la temporada. Las comparaciones y los desempates no quedan escritos, así que después no se puede explicar por qué un resultado no sigue los puntos. Y un mismo juez aparece escrito de varias formas, con sus cifras partidas. El sistema no cambia el reglamento ni la forma de juzgar: captura lo que ya pasa en pista y hace las cuentas con las mismas reglas.',
+    'Este es el recorrido de una categoría. Primero el Formato A: cada juez anota sus ejemplares, y pasa el que incluya cualquiera de ellos. Si quedan más de ocho, viene el F1. Luego la comparación, que vale cuando dos jueces coinciden. Después el F-2, donde cada juez ordena del primero al quinto. El sistema suma los puestos, y si hay empate pide el desempate de los tres jueces. Se escribe el resultado oficial y se calcula la desviación de cada juez. Y algo muy importante: la desviación mide concordancia con el resultado oficial; no determina por sí sola si un juez acertó.',
+    'Para entrar basta un correo y una contraseña. Hay cuatro tipos de cuenta. El administrador crea usuarios, importa el Excel y ajusta las reglas. El digitador captura las tablillas en pista, desde el teléfono, y no ve los indicadores de los jueces. El auditor, que puede ser el comité, ve todo pero no modifica nada. Y el juez ve solamente su propia ficha, nunca la de otro. Cada cuenta nueva recibe una contraseña temporal, que se cambia en el primer ingreso.',
+    'Aquí está la temporada, exposición por exposición, con su asociación, fechas y grado, y el panel de jueces con su letra A, B o C. Las exposiciones importadas del Excel y las capturadas en pista conviven en la misma lista. Se crea la exposición una vez, y después cada categoría se agrega con un toque.',
+    'Así se captura en pista, desde el teléfono. Hay una tarjeta por juez, y se escriben los números de ejemplar separados por espacios. Se puede adjuntar la foto de la tablilla como soporte. Arriba, los pasos muestran en qué va la categoría. El sistema avisa cuándo hace falta el F1, y rechaza en el momento un número repetido o un ejemplar que no pasó el Formato A, en lugar de descubrir el error al final de la temporada.',
+    'Cuando dos o más ejemplares suman los mismos puntos, la categoría queda en requiere desempate. Entonces se captura el F-2 conjunto de los tres jueces, con el orden que acuerdan. Hoy el Excel no guarda los desempates; desde ahora, cada uno queda registrado junto a la categoría.',
+    'El cómputo lo hace el sistema. Suma los puestos de los tres jueces: menos puntos, mejor puesto. Un ejemplar que un juez no ubicó cuenta como el puesto siguiente al último premiado. Luego se escribe el resultado oficial de la hoja de resultados y la categoría se cierra. El resultado oficial nunca se cambia: el sistema solo compara contra él, y calcula la desviación de cada juez en cada ejemplar.',
+    'Si en el resultado oficial un ejemplar con más puntos queda por encima de uno con menos, la categoría queda en discrepancia. Para cerrarla hay que registrar el motivo: comparación, desempate, corrección de secretaría u otro, con una nota. Todas las discrepancias de la temporada se ven en esta lista, con el caso exacto. Un empate, por sí solo, no es una discrepancia.',
+    'Esta es la planilla de desviaciones de una exposición, con las mismas columnas del Excel de siempre: andar, categoría, juzgados, ejemplar, puesto, cada juez con su desviación, y la suma. Las desviaciones se colorean, más intenso cuanto más se aleja el juez del oficial. Y se descarga en Excel con un botón. Lo que antes se copiaba a mano, ahora se arma solo.',
+    'El panel de temporada muestra a todos los jueces en una sola vista: la desviación, los ejemplares premiados y los ejemplares juzgados, como en la tabla de datos. Tiene pestañas por andar y filtros por temporada, exposición y fechas. El orden es por DPE, la desviación por ejemplar premiado, que compara de forma justa a quien juzgó mucho con quien juzgó poco.',
+    'La ficha de cada juez reúne cuatro indicadores. La DPE. La concordancia exacta, que es el porcentaje de veces que dio el mismo puesto que el oficial. La coincidencia del ganador, que es el porcentaje de veces que eligió al mismo primer puesto. Y la desviación total, con el detalle por andar. Cada juez tiene además un informe en PDF, listo para el comité.',
+    'Para entender de dónde sale el número, la ficha muestra la tendencia por exposición, la concordancia con cada colega del panel, y las categorías donde el juez tuvo más desviación, con enlace a la categoría y a su video si se registró. Así el comité puede revisar el caso concreto antes de sacar una conclusión.',
+    'Si Fedequinas lo decide, cada juez puede tener su propia cuenta. Desde el teléfono ve sus indicadores y sus categorías. No ve el panel, ni la ficha de otro juez, ni la comparación con sus colegas. Como la evaluación de jueces es información sensible, el sistema lo hace cumplir en el servidor, no solo escondiendo botones.',
+    'La temporada actual no hay que volver a digitarla. Se sube el Excel de desviaciones tal como está, con una hoja por exposición. Primero aparece una vista previa con las exposiciones, las categorías y los avisos, y nada se guarda hasta confirmar. Las columnas de desviación y suma se recalculan, y subir dos veces la misma exposición no la duplica.',
+    'Cada juez tiene un nombre oficial y todas las formas en que aparece escrito. Una grafía dudosa queda por confirmar, a la vista del administrador. Y si dos registros resultan ser la misma persona, se fusionan con un botón. Así las cifras de un juez no quedan partidas.',
+    'Los reportes salen en Excel y en PDF, con las mismas cifras del panel: la tabla de datos de toda la temporada o de una exposición, la planilla por exposición, y el informe de cada juez. Todos llevan la nota sobre lo que mide la desviación.',
+    'Las reglas están a la vista y se pueden ajustar: qué puesto cuenta para un ejemplar no ubicado, cuántos jueces y ejemplares deben coincidir en la comparación, desde cuántos ejemplares va el F1, y cuántos puestos lleva el F-2. Si Fedequinas cambia una regla, aplica a lo que se capture desde ese momento.',
+    'Probamos el sistema con los archivos de Fedequinas. Leyó las veinticuatro exposiciones de la temporada dos mil veintiséis, mil trescientas ochenta y tres categorías, y ocho mil ochenta y seis ejemplares juzgados, igual que el Excel. En Rionegro, los totales de cada juez en trote y galope coinciden exactamente con la planilla. Encontró trece categorías donde el oficial no sigue los puntos. Y unas ciento sesenta categorías tienen empates sin registro de cómo se resolvieron. Desde ahora, ese registro existe.',
+    'El siguiente paso es empezar con la temporada dos mil veintiséis: cargar el Excel de desviaciones, confirmar las grafías de los nombres de jueces, y definir quién tendrá cuenta. Después, capturar en pista la próxima exposición en paralelo con el Excel. Y más adelante, leer las tablillas directamente desde una foto. Gracias por tu tiempo.'
+  ];
+
+  var slides = [].slice.call(document.querySelectorAll('.slide'));
+  var stage = document.getElementById('stage'), orb = document.getElementById('orb');
+  var capT = document.getElementById('capT'), capX = document.getElementById('capX');
+  var cnt = document.getElementById('cnt'), prog = document.getElementById('prog');
+  var playB = document.getElementById('play'), gate = document.getElementById('gate');
+  var i = 0, token = 0, timer = null, voiceOn = false, paused = false, playing = false, cache = {};
+  // Un solo elemento de audio, desbloqueado en el toque de inicio: iPhone bloquea un play() que llega
+  // después de esperar la red si el elemento no se usó antes dentro de un gesto.
+  var audio = new Audio();
+  var PLAY = '▶︎';
+  var MOB = window.matchMedia('(max-width:820px)');
+  cnt.textContent = '1 / ' + slides.length;
+
+  function silentWav(){
+    var n = 800, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+    var w = function(o, s){ for (var k = 0; k < s.length; k++) b[o + k] = s.charCodeAt(k); };
+    w(0,'RIFF'); v.setUint32(4, 36 + n, true); w(8,'WAVE'); w(12,'fmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+    v.setUint32(24,8000,true); v.setUint32(28,8000,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,'data'); v.setUint32(40,n,true);
+    for (var k = 0; k < n; k++) b[44 + k] = 128;
+    var s = ''; for (var k2 = 0; k2 < b.length; k2++) s += String.fromCharCode(b[k2]);
+    return 'data:audio/wav;base64,' + btoa(s);
+  }
+  function unlock(){ try { audio.src = silentWav(); var p = audio.play(); if (p && p.catch) p.catch(function(){}); } catch(e){} }
+
+  function fit(){
+    if (MOB.matches) { stage.style.transform = ''; return; }
+    var s = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+    stage.style.transform = 'scale(' + s + ')';
+  }
+  window.addEventListener('resize', fit); fit();
+
+  var sents = NARR.map(function(t){ return t.match(/[^.?!]+[.?!]+(\s|$)/g) || [t]; });
+  function capAt(frac){
+    var s = sents[i], total = NARR[i].length, acc = 0, k = 0;
+    for (; k < s.length - 1; k++) { acc += s[k].length; if (acc / total > frac) break; }
+    var txt = s[Math.min(k, s.length - 1)].trim();
+    if (capX.textContent !== txt) capX.textContent = txt;
+  }
+  function stopAll(){
+    token++; playing = false;
+    try { audio.pause(); } catch(e){}
+    audio.onended = audio.onerror = audio.ontimeupdate = null;
+    if (timer) { clearTimeout(timer); timer = null; }
+    orb.classList.remove('sp');
+  }
+  function fetchAudio(n){
+    if (cache[n]) return cache[n];
+    cache[n] = fetch('/api/tts/edge', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ text: NARR[n], voice: 'dalia', rate: '-3%' }) })
+      .then(function(r){ if (!r.ok) throw new Error('http ' + r.status); return r.blob(); })
+      .then(function(b){ if (!b || b.size < 500) throw new Error('vacío'); return URL.createObjectURL(b); });
+    cache[n].catch(function(){ delete cache[n]; });
+    return cache[n];
+  }
+  function advance(t){ if (t !== token) return; if (i < slides.length - 1) show(i + 1); else { orb.classList.remove('sp'); } }
+  function readingPause(t){
+    orb.classList.remove('sp');
+    timer = setTimeout(function(){ advance(t); }, Math.max(9000, NARR[i].length * 62));
+  }
+  function narrate(){
+    var t = token;
+    if (!voiceOn) return;
+    if (i + 1 < NARR.length) fetchAudio(i + 1).catch(function(){});
+    fetchAudio(i).then(function(url){
+      if (t !== token) return;
+      audio.onended = function(){ advance(t); };
+      audio.onerror = function(){ if (t === token) readingPause(t); };
+      audio.ontimeupdate = function(){
+        if (t === token && audio.duration) { capAt(audio.currentTime / audio.duration); prog.style.width = ((i + audio.currentTime / audio.duration) / slides.length * 100) + '%'; }
+      };
+      audio.src = url; playing = true;
+      orb.classList.add('sp');
+      if (paused) return;
+      return audio.play();
+    }).catch(function(){ if (t === token) readingPause(t); });
+  }
+  function show(n){
+    stopAll();
+    i = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach(function(s, k){ s.classList.toggle('on', MOB.matches ? true : k === i); });
+    if (MOB.matches) slides[i].scrollIntoView({ behavior:'smooth', block:'start' });
+    cnt.textContent = (i + 1) + ' / ' + slides.length;
+    capT.textContent = 'Dalia · ' + slides[i].getAttribute('data-t');
+    if (voiceOn) capAt(0); else capX.textContent = 'Sin audio. Avanza con las flechas o pulsa reproducir para escuchar a Dalia.';
+    prog.style.width = (i / slides.length * 100) + '%';
+    paused = false; playB.textContent = voiceOn ? 'II' : PLAY;
+    narrate();
+  }
+  function toggle(){
+    if (!voiceOn) { unlock(); voiceOn = true; show(i); return; }
+    if (!paused) { paused = true; playB.textContent = PLAY; orb.classList.remove('sp');
+      try { audio.pause(); } catch(e){} if (timer) { clearTimeout(timer); timer = null; } }
+    else { paused = false; playB.textContent = 'II';
+      if (playing) { orb.classList.add('sp'); audio.play(); } else { show(i); } }
+  }
+  document.getElementById('next').onclick = function(){ show(i + 1); };
+  document.getElementById('prev').onclick = function(){ show(i - 1); };
+  playB.onclick = toggle;
+  document.getElementById('start').onclick = function(){ unlock(); gate.classList.add('off'); voiceOn = true; show(0); };
+  document.getElementById('silent').onclick = function(){ gate.classList.add('off'); voiceOn = false; show(0); };
+  document.getElementById('again').onclick = function(){ show(0); };
+  document.addEventListener('keydown', function(e){
+    if (!gate.classList.contains('off')) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') show(i + 1);
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') show(i - 1);
+    else if (e.key === ' ') { e.preventDefault(); toggle(); }
+    else if (e.key === 'Home') show(0);
+    else if (e.key === 'End') show(slides.length - 1);
+  });
+  MOB.addEventListener && MOB.addEventListener('change', function(){ fit(); slides.forEach(function(s, k){ s.classList.toggle('on', MOB.matches ? true : k === i); }); });
+  if (MOB.matches) slides.forEach(function(s){ s.classList.add('on'); });
+  window.addEventListener('beforeunload', stopAll);
+})();
+</script>
+</body>
+</html>

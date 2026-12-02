@@ -114,6 +114,7 @@
   }
   window.addEventListener('hashchange', () => { document.body.classList.remove('menu'); route(); });
 
+  const MOT = { comparacion: 'Comparación', desempate: 'Desempate', correccion_secretaria: 'Corrección de secretaría', otro: 'Otro' };
   const main = () => $('#main');
   async function route() {
     if (!ME) return;
@@ -303,7 +304,7 @@
     if (importada) {
       const pj = (ej, jid) => s.puestos_jueces.find((x) => x.numero_ejemplar === ej && x.judge_id === jid);
       h = h.replace(/<div class="steps">[\s\S]*<\/div>$/, '');
-      if (c.estado === 'DISCREPANCIA') h += `<div class="err">Discrepancia: el resultado oficial no sigue el orden por puntos. Motivo: <b>${esc(c.motivo_discrepancia || 'sin registrar')}</b>. ${esc(c.nota_discrepancia || '')}</div>`;
+      if (c.estado === 'DISCREPANCIA') h += `<div class="err">Discrepancia: el resultado oficial no sigue el orden por puntos. Motivo: <b>${esc(MOT[c.motivo_discrepancia] || c.motivo_discrepancia || 'sin registrar')}</b>. ${esc(c.nota_discrepancia || '')}</div>`;
       h += `<div class="note">Categoría importada del Excel: no hay tablillas capturadas, solo los puestos de cada juez y el resultado oficial.</div>
         <div class="card tw"><table><thead><tr><th>Ejemplar</th><th class="n">Puesto oficial</th>${s.jueces.map((j) => `<th class="n">${esc((j.letra ? j.letra + ' · ' : '') + j.nombre_canonico)}</th><th class="n">DES.</th>`).join('')}<th class="n">Total puntos</th></tr></thead><tbody>
         ${s.oficial.map((o) => `<tr><td><b>${o.numero_ejemplar}</b></td><td class="n">${o.puesto_oficial}</td>${s.jueces.map((j) => { const x = pj(o.numero_ejemplar, j.judge_id); return `<td class="n">${x ? x.puesto_juez : ''}</td><td class="n">${x ? x.desviacion : ''}</td>`; }).join('')}<td class="n">${fmt(o.total_puntos)}</td></tr>`).join('')}</tbody></table></div>`;
@@ -312,7 +313,7 @@
       if ($('#vsave')) $('#vsave').onclick = async () => { try { await PATCH('/categorias/' + c.id, { video_url: $('#vurl').value }); vCaptura(c.id); } catch (e) { alert(errMsg(e)); } };
       return;
     }
-    if (c.estado === 'DISCREPANCIA') h += `<div class="err">Discrepancia: el resultado oficial no sigue el orden por puntos. Motivo: <b>${esc(c.motivo_discrepancia || 'sin registrar')}</b>. ${esc(c.nota_discrepancia || '')}</div>`;
+    if (c.estado === 'DISCREPANCIA') h += `<div class="err">Discrepancia: el resultado oficial no sigue el orden por puntos. Motivo: <b>${esc(MOT[c.motivo_discrepancia] || c.motivo_discrepancia || 'sin registrar')}</b>. ${esc(c.nota_discrepancia || '')}</div>`;
     h += `<h3>1. Formato A · prueba incluyente</h3><p class="small muted">Basta con que un juez incluya al ejemplar para que pase.</p>${s.jueces.map((j) => lista('A', j)).join('')}
       <div class="card"><b>Pasan a la prueba individual (${s.formato_a.clasificados.length}):</b> <div class="chips">${s.formato_a.clasificados.map((x) => `<span class="chip">${x}</span>`).join('') || '<span class="muted">—</span>'}</div>
       <p class="small">${s.formato_a.requiere_f1 ? '<b>Más de ' + s.reglas.f1_umbral + ' clasificados: se hace el F1.</b>' : 'No se requiere F1 (no hay más de ' + s.reglas.f1_umbral + ').'}</p></div>`;
@@ -400,9 +401,9 @@
     const d = await GET('/discrepancias');
     main().innerHTML = `<h2>${t('Discrepancias')}</h2><p class="subt">Categorías donde el resultado oficial no sigue el orden por puntos (un ejemplar con más puntos quedó por encima de uno con menos). ${d.length} categorías.</p>
       <div class="note">Los empates resueltos por desempate no aparecen aquí: el Excel no registra los desempates ni las comparaciones, y desde ahora se capturan en el sistema.</div>
-      ${d.map((c) => `<div class="card"><div class="row"><div class="f"><b>${esc(c.exposicion)}</b> · ${esc(c.gait_code)} categoría ${c.numero_categoria}</div><span class="pill e-DISCREPANCIA">${esc(c.motivo_discrepancia || 'motivo sin registrar')}</span><a class="btn link" href="#captura/${c.id}">Abrir</a></div>
+      ${d.map((c) => `<div class="card"><div class="row"><div class="f"><b>${esc(c.exposicion)}</b> · ${esc(c.gait_code)} categoría ${c.numero_categoria}</div><span class="pill e-DISCREPANCIA">${esc(MOT[c.motivo_discrepancia] || c.motivo_discrepancia || 'motivo sin registrar')}</span><a class="btn link" href="#captura/${c.id}">Abrir</a></div>
         <div class="small">${c.casos.map((x) => `El ejemplar <b>${x.arriba}</b> (${x.total_arriba} puntos) quedó ${x.puesto_arriba}.º, por encima del <b>${x.abajo}</b> (${x.total_abajo} puntos), ${x.puesto_abajo}.º.`).join('<br>')}</div>
-        ${captures() ? `<div class="row" style="margin-top:8px"><div class="f"><select class="mo" data-c="${c.id}"><option value="">Registrar motivo…</option><option value="comparacion">Comparación</option><option value="desempate">Desempate</option><option value="correccion_secretaria">Corrección de secretaría</option><option value="otro">Otro</option></select></div><div class="f" style="flex:2"><input class="no" data-c="${c.id}" placeholder="Nota" value="${esc(c.nota_discrepancia || '')}"></div><button class="btn sec sm gm" data-c="${c.id}">Guardar</button></div>` : ''}</div>`).join('') || '<div class="card muted">No hay discrepancias.</div>'}`;
+        ${captures() ? `<div class="row" style="margin-top:8px"><div class="f"><select class="mo" data-c="${c.id}"><option value="">Registrar motivo…</option>${Object.keys(MOT).map((k) => `<option value="${k}"${c.motivo_discrepancia === k ? ' selected' : ''}>${MOT[k]}</option>`).join('')}</select></div><div class="f" style="flex:2"><input class="no" data-c="${c.id}" placeholder="Nota" value="${esc(c.nota_discrepancia || '')}"></div><button class="btn sec sm gm" data-c="${c.id}">Guardar</button></div>` : ''}</div>`).join('') || '<div class="card muted">No hay discrepancias.</div>'}`;
     main().querySelectorAll('.gm').forEach((b) => (b.onclick = async () => {
       const id = b.dataset.c;
       await PATCH('/categorias/' + id, { motivo_discrepancia: main().querySelector(`.mo[data-c="${id}"]`).value || null, nota_discrepancia: main().querySelector(`.no[data-c="${id}"]`).value });

@@ -102,6 +102,18 @@ const idx = fs.readFileSync(path.join(__dirname, 'src', 'index.js'), 'utf8');
 ok(!/req\.body[^\n]*tenant_id/.test(idx), 'tenant_id nunca se lee del cuerpo');
 ok(/api\.use\(\(req, res, next\) => \(R\(req\) === 'juez'/.test(idx) && idx.indexOf("api.get('/mi-ficha'") < idx.indexOf("R(req) === 'juez' ? res.status(404)"), 'el rol juez solo alcanza /mi-ficha');
 
+/* ── presentación narrada ──────────────────────────────────── */
+{
+  const deck = fs.readFileSync(path.join(__dirname, 'public', 'presentacion.html'), 'utf8');
+  const narr = eval(deck.match(/var NARR = (\[[\s\S]*?\]);/)[1]);
+  eq((deck.match(/<section class="slide/g) || []).length, narr.length, 'presentación: una narración por lámina');
+  ok(narr.every((t) => t.length <= 2000), 'presentación: cada narración cabe en la voz');
+  ok([...deck.matchAll(/src="\/fedequina\/presentacion\/([^"]+)"/g)].every((m) => fs.existsSync(path.join(__dirname, 'public', 'presentacion', m[1]))), 'presentación: cada captura existe');
+  const reales = require('./src/schema').JUECES.map((j) => I.fold(j[0]));
+  ok(!reales.some((n) => I.fold(deck).includes(n)), 'presentación: ningún juez real aparece (datos de ejemplo)');
+  ok(idx.indexOf("'/presentacion'") < idx.indexOf('express.static'), 'la ruta /presentacion va antes del static');
+}
+
 /* ── HTTP contra la base (inquilino desechable) ─────────────── */
 async function http_() {
   const router = require('./src/index');
@@ -172,6 +184,8 @@ async function http_() {
     eq((await card({ tipo: 'F2', judge_id: jid('JORGE DUQUE'), ejemplares: '7 5 4 12 6' })).s, 409, 'una categoría cerrada no se recaptura');
     const fd = async (n) => (await req('adm', 'GET', '/jueces/' + jid(n) + '/ficha')).j.general.desviacion_total;
     eq([await fd('JORGE DUQUE'), await fd('HENRY BELTRÁN'), await fd('BAYARDO CASTELBLANCO')], [6, 10, 0], 'T1 por HTTP: desviaciones 6, 10, 0');
+    const fic = (await req('adm', 'GET', '/jueces/' + jid('JORGE DUQUE') + '/ficha')).j;
+    eq([fic.por_andar[0].nombre, fic.tendencia[0].nombre], ['Trote y Galope', 'SIT 67 FERIA DE LAS FLORES - ASDESILLA'], 'ficha: el andar y la exposición conservan su nombre (no el del juez)');
     // discrepancia: categoría donde el oficial no sigue los puntos
     const c2 = (await req('adm', 'POST', '/exposiciones/' + ex.j.id + '/categorias', { gait_code: 'P2', numero_categoria: 30, juzgados: 17, jueces: [jid('JORGE DUQUE'), jid('HENRY BELTRÁN'), jid('BAYARDO CASTELBLANCO')] })).j.id;
     const card2 = (j, e) => req('adm', 'POST', '/categorias/' + c2 + '/tarjetas', { tipo: 'F2', judge_id: jid(j), ejemplares: e });
