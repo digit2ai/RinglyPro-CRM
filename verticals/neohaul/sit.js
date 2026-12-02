@@ -681,6 +681,50 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     ok('agenda: el jueves pide el saldo en banco y ya lo tiene', tbP.agenda.find((a) => a.dia === 'jueves').listo === true);
     ok('Dalia lee la decisión del jueves y la caja chica', (await require('./src/dalia').TOOLS.map((t) => t.name)).includes('decision_pps') && require('./src/dalia').TOOLS.some((t) => t.name === 'caja_chica'));
     ok('el lector de remisiones no calcula importes', !/importe|M\.|money/.test(fs.readFileSync(path.join(__dirname, 'src', 'llm.js'), 'utf8').split('SYSTEM_REMISION')[1].split('function leerImagen')[0]));
+
+    console.log('\nFase 2 dic-2026: gasto del viaje, resultado por obra y antigüedad de lo que se debe');
+    const AN = require('./src/analytics');
+    const ap = AN.antiguedadPagar([{ id: 1, fecha: '2026-11-02', proveedor: 'P', saldo: '0.10' }, { id: 2, fecha: '2026-11-01', proveedor: 'P', saldo: '0.20' },
+      { id: 3, fecha: '2026-09-03', proveedor: 'Q', saldo: 5 }, { id: 4, fecha: '2026-09-02', proveedor: 'Q', saldo: 7, revisado_at: '2026-12-01' }], '2026-12-02');
+    ok('antigüedad: 30 días va en 0-30, 31 en 31-60, 90 en 61-90 y 91 en más de 90; suma al centavo',
+      ap.tramos.d0_30.monto === 10 && ap.tramos.d31_60.monto === 20 && ap.tramos.d61_90.monto === 500 && ap.tramos.d90_mas.monto === 700 && ap.total === 1230, JSON.stringify(ap.tramos));
+    ok('antigüedad: la factura confirmada con el proveedor no cuenta como sin revisar', ap.mas_de_90.length === 1 && ap.sin_revisar === 0);
+    const ro0 = AN.resultadoObras([{ obra_id: 1, obra: 'O', n: 2, importe: '0.10' }], [{ obra_id: 1, obra: 'O', categoria: 'renta_equipo', total: '0.20' }, { obra_id: 2, obra: 'Solo gasto', categoria: 'otros', total: 3 }]);
+    ok('resultado por obra en centavos; una obra con gasto y sin viajes también sale', ro0.filas.find((f) => f.obra_id === 1).resultado === -10 && ro0.filas.find((f) => f.obra_id === 2).resultado === -300 && ro0.total.resultado === -310);
+    const HH = require('./src/hallazgos');
+    const h1 = HH.hallazgos({ semanas: [{ semana: 'x', ingresos: 1, costos: 0, neto: 1 }] }, { pagar_90: { n: 3, saldo: 100000, sin_revisar: 2 }, obras_pierden: [{ obra: 'Obra X', ingresos: 100, directos: 300, resultado: -200 }] });
+    ok('hallazgos: facturas viejas sin confirmar y obra donde los gastos superan lo cobrado', h1.some((h) => h.codigo === 'NH-PAGAR-VIEJO') && h1.some((h) => h.codigo === 'NH-OBRA-PIERDE'));
+    ok('hallazgos: todo confirmado con el proveedor = no se pide', !HH.hallazgos({ semanas: [] }, { pagar_90: { n: 3, saldo: 100, sin_revisar: 0 } }).some((h) => h.codigo === 'NH-PAGAR-VIEJO'));
+
+    const obra2 = (await req('POST', '/obras', { cookie: dirA, body: { client_id: cl.id, nombre: 'Obra SIT 2' } })).json;
+    const gvj = await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-11', proveedor: 'Rentas SIT', categoria: 'renta_equipo', total: 2000, concepto: 'Plataforma', viaje_id: vrc.id } });
+    ok('gasto del viaje: toma la obra del viaje y queda ligado', gvj.status === 201 && gvj.json.obra_id === obra.id && gvj.json.viaje_id === vrc.id && gvj.json.categoria === 'renta_equipo', JSON.stringify(gvj.json));
+    ok('gasto del viaje con otra obra = 400', (await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-11', proveedor: 'R', total: 1, viaje_id: vrc.id, obra_id: obra2.id } })).json.error === 'obra_distinta_del_viaje');
+    ok('B no carga un gasto al viaje de A', (await req('POST', '/gastos', { cookie: dirB, body: { fecha: '2026-12-11', proveedor: 'R', total: 1, viaje_id: vrc.id } })).status === 404);
+    const gcj = (await req('POST', '/gastos', { cookie: capA, body: { fecha: '2026-12-11', proveedor: 'Maniobra SIT', categoria: 'maniobras', total: 300.5, viaje_id: vrc.id, pago: 'caja_chica' } })).json;
+    ok('gasto del viaje pagado con caja chica: va a la obra y nace pagado', gcj.obra_id === obra.id && gcj.estado === 'pagado');
+    const [[ing]] = await db.query("SELECT COALESCE(SUM(importe),0) AS s, COUNT(*)::int AS n FROM nh_viajes WHERE tenant_id=:t AND obra_id=:o AND fecha='2026-12-11'", { replacements: { t: A, o: obra.id } });
+    const ro = (await req('GET', '/obras/resultado?desde=2026-12-11&hasta=2026-12-11', { cookie: conA })).json;
+    const fo = (ro.filas || []).find((f) => f.obra_id === obra.id) || {};
+    ok('resultado por obra: cobrado menos renta y maniobra, al centavo', near(fo.ingresos, Number(ing.s)) && fo.viajes === ing.n && near(fo.directos, 2300.5) && near(fo.por_categoria.renta_equipo, 2000) && near(fo.resultado, Number(ing.s) - 2300.5), JSON.stringify(fo));
+    ok('resultado por obra de B no ve las obras de A', !((await req('GET', '/obras/resultado?desde=2026-12-01&hasta=2026-12-31', { cookie: dirB })).json.filas || []).some((f) => f.obra_id === obra.id));
+    ok('resultado por obra: fechas al revés = 400', (await req('GET', '/obras/resultado?desde=2026-12-31&hasta=2026-12-01', { cookie: dirA })).status === 400);
+
+    const an = (await req('GET', '/gastos/antiguedad', { cookie: conA })).json;
+    const vieja = an.mas_de_90.find((x) => x.id === pv.id);
+    ok('antigüedad: la factura de sep-2025 sale en más de 90 días, sin confirmar', !!vieja && !vieja.revisado && an.tramos.d90_mas.n >= 1 && !an.mas_de_90.some((x) => x.id === ccj.id));
+    ok('confirmar con el proveedor sin nota = 400', (await req('POST', `/gastos/${pv.id}/revisar`, { cookie: capA, body: {} })).status === 400);
+    ok('el contador no confirma', (await req('POST', `/gastos/${pv.id}/revisar`, { cookie: conA, body: { nota: 'x' } })).status >= 400);
+    ok('B no confirma una factura de A', (await req('POST', `/gastos/${pv.id}/revisar`, { cookie: dirB, body: { nota: 'x' } })).status === 404);
+    const rv = (await req('POST', `/gastos/${pv.id}/revisar`, { cookie: capA, body: { nota: 'El saldo sigue vigente' } })).json;
+    const [[pvAfter]] = await db.query('SELECT saldo, total FROM nh_gastos WHERE id=:id', { replacements: { id: pv.id } });
+    ok('confirmado con el proveedor: queda la nota y no cambia ningún monto', !!rv.revisado_at && rv.revisado_nota === 'El saldo sigue vigente' && near(pvAfter.saldo, 1000) && near(pvAfter.total, 1000));
+    ok('ya no cuenta como sin confirmar', (await req('GET', '/gastos/antiguedad', { cookie: dirA })).json.mas_de_90.find((x) => x.id === pv.id).revisado === true);
+    const salA = (await req('GET', '/salud', { cookie: dirA })).json;
+    ok('la salud trae los hallazgos con las cifras nuevas sin romperse', Array.isArray(salA.hallazgos));
+    ok('Dalia lee la antigüedad y el resultado por obra', ['antiguedad_por_pagar', 'resultado_por_obra'].every((n) => require('./src/dalia').TOOLS.some((t) => t.name === n)));
+    const dRo = await require('./src/dalia')._ejecutar('resultado_por_obra', { desde: '2026-12-11', hasta: '2026-12-11', tenant_id: B }, { tenant: A, rol: 'director', D: router._daliaDeps() });
+    ok('Dalia: el resultado por obra es el mismo de la pantalla y un tenant_id no cambia la empresa', near(((dRo.filas || []).find((f) => f.obra_id === obra.id) || {}).resultado, fo.resultado));
     }
   } catch (e) {
     ok('sin excepciones', false, e && (e.stack || e.message));

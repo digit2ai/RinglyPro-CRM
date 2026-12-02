@@ -58,6 +58,8 @@ const TOOLS = [
   { name: 'actividad', description: 'Bitácora: quién hizo qué y cuándo (capturas, importaciones, confirmaciones, cambios de tarifa). Solo para director o dueño.', input_schema: OBJ({ desde: S, texto: S }) },
   { name: 'manual_de_uso', description: 'Cómo se usa la app: en qué pantalla y qué botón se aprieta para cada función (tablero, pedidos, viaje con foto, viaje sin foto, Excel de planta, confirmar, estimaciones, facturas, gastos, PPS, diésel, nómina, taller, choferes y parámetros de nómina, catálogos, usuarios y roles, mi cuenta, guía, ordenar y filtrar), y qué rol lo hace. Úsala SIEMPRE que pregunten cómo hacer algo o dónde está algo. tema = lo que quieren hacer, en sus palabras; vacío = lista de temas.', input_schema: OBJ({ tema: S }) },
   { name: 'decision_pps', description: 'La decisión del jueves de una semana: saldo en banco capturado, propuesta de pagos, remanente, facturas de más de 90 días, diésel sin autorizar y cada factura pendiente con su decisión (si, parcial, no), monto y antigüedad en días.', input_schema: OBJ({ semana: S }) },
+  { name: 'antiguedad_por_pagar', description: 'Antigüedad de lo que NeoHaul debe a proveedores: total por tramo (0-30, 31-60, 61-90, más de 90 días desde la factura), por proveedor, y la lista de facturas de más de 90 días con si ya se confirmaron con el proveedor y la nota.', input_schema: OBJ({}) },
+  { name: 'resultado_por_obra', description: 'Resultado por obra en un periodo: viajes, lo cobrado (antes de IVA), gastos directos cargados a la obra o a sus viajes (renta de plataforma, caja chica, maniobras) por categoría, y el resultado. No incluye diésel, nómina ni mantenimiento de camiones (esos son por camión).', input_schema: OBJ({ desde: S, hasta: S }) },
   { name: 'caja_chica', description: 'La caja chica: saldo del fondo, lo repuesto, lo gastado y los movimientos (casetas, maniobras, talachas, llantas, refaccionarias de contado) con su camión u obra, en un periodo.', input_schema: OBJ({ desde: S, hasta: S }) },
   { name: 'parametros_nomina', description: 'Reglas de la nómina de la empresa: comisión normal y su rango, bono de puntualidad, si se descuentan faltas y cuántos días cubre el salario semanal.', input_schema: OBJ() },
   { name: 'calcular', description: 'Calculadora para sumar, restar, multiplicar, dividir o sacar porcentajes con cifras que YA salieron de otras herramientas. Úsala siempre que necesites una cifra que no viene hecha. Escribe la expresión con números simples, por ejemplo (48061.2 - 31000) / 48061.2 * 100.', input_schema: OBJ({ expresion: S, que_es: { type: 'string', description: 'Qué representa el resultado.' } }, ['expresion']) }
@@ -85,6 +87,16 @@ async function ejecutar(nombre, input, ctx) {
       const sem = await D.iniSem(tenant, f(a.semana, hoy));
       const x = await D.decisionDe(tenant, sem);
       return { ...x, filas: x.filas.slice(0, 80).map((g) => ({ proveedor: g.proveedor, folio: g.folio, fecha: g.fecha, saldo: g.saldo, decision: g.decision, monto: g.monto, dias: g.dias, sin_autorizar: g.sin_autorizar })), mostradas: Math.min(80, x.filas.length), facturas: x.filas.length };
+    }
+    case 'antiguedad_por_pagar': {
+      if (!D.antiguedadDe) return { error: 'Sin datos.' };
+      const x = await D.antiguedadDe(tenant);
+      return { ...x, proveedores: x.proveedores.slice(0, 40), mas_de_90: x.mas_de_90.slice(0, 80) };
+    }
+    case 'resultado_por_obra': {
+      if (!D.resultadoObrasDe) return { error: 'Sin datos.' };
+      const h = f(a.hasta, hoy);
+      return await D.resultadoObrasDe(tenant, f(a.desde, D.M.sumarDias(h, -27)), h);
     }
     case 'caja_chica': {
       const r = { d: f(a.desde, D.M.sumarDias(hoy, -30)), h: f(a.hasta, hoy) };

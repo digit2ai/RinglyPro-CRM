@@ -403,3 +403,12 @@ CREATE TABLE IF NOT EXISTS nh_nomina_comp (
 );
 CREATE INDEX IF NOT EXISTS nh_nomina_comp_ix ON nh_nomina_comp (tenant_id, semana);
 ALTER TABLE nh_nomina ADD COLUMN IF NOT EXISTS bono_asistencia NUMERIC(14,2) NOT NULL DEFAULT 0;
+
+-- ── 2026-12-02: fase 2 del plan dic-2026 ──
+-- Un gasto puede ir a un viaje (renta de una plataforma, maniobra de ese viaje): su costo cuenta en la obra del viaje.
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS viaje_id INTEGER;
+-- Facturas viejas del PPS (más de 90 días): quién confirmó el saldo con el proveedor y qué le dijeron.
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS revisado_at TIMESTAMPTZ;
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS revisado_por INTEGER;
+ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS revisado_nota VARCHAR(300);
+CREATE INDEX IF NOT EXISTS nh_gastos_viaje_ix ON nh_gastos (tenant_id, viaje_id) WHERE viaje_id IS NOT NULL;

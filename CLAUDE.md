@@ -2591,6 +2591,12 @@ Built 2026-11-09 (week 3 of the 4-week POC; live POC target 2026-11-20) from wha
 - **Sequelize trap hit here:** `semana<:s` is NOT replaced (the regex needs a non-symbol before `:`); write `semana < :s`.
 - NOT covered by tests: a real remisión photo read by the model; the browser was checked by a scratch Puppeteer run (all 9 screens at 1440 and 390, no sideways scroll).
 
+**PHASE 2 OF THE DEC-2026 PLAN (built 2026-12-02).** SIT **331/331**.
+- **GASTO DEL VIAJE** (renta de plataforma, maniobra): `nh_gastos.viaje_id`; category `renta_equipo`. A gasto with a trip takes the trip's obra (an obra that differs = 400 `obra_distinta_del_viaje`; another tenant's trip = 404). Button "Gasto del viaje" on each trip row; it can be paid with caja chica.
+- **RESULTADO POR OBRA** (`GET /obras/resultado?desde&hasta`, max 400 days; Cobro > Resultado por obra; `A.resultadoObras`, cents): trips' importe before IVA minus gastos charged to the obra or to one of its trips, by category. **Diesel, payroll and truck maintenance are NOT here** (they are per truck); the screen says so.
+- **ANTIGÜEDAD DE LO QUE SE DEBE** (`GET /gastos/antiguedad`, `A.antiguedadPagar`): credit gastos not paid by invoice date, 0-30 / 31-60 / 61-90 / +90, per supplier, and the +90 list. "Confirmado con el proveedor" (`POST /gastos/:id/revisar {nota}` or `{quitar:true}`; not the contador) stores `revisado_at/por/nota` and **never changes an amount**. Card on top of Gastos y diésel.
+- Findings `NH-PAGAR-VIEJO` (+90 not confirmed) and `NH-OBRA-PIERDE` (direct costs above income, 12 weeks). Dalia tools `antiguedad_por_pagar`, `resultado_por_obra`; manual entries `antiguedad`, `gasto_viaje`, `resultado_obra`. app.js v=26.
+
 **STILL OPEN, STATED:** truck plates + economic numbers (plate matching needs them), which truck made each fuel load (station report by plate/NIP?), a photo of a portal login screen they sent (purpose unknown; **no credential from it is stored anywhere in this repo** — never write one into this public repo), GPS provider + access, CFDI system, the exact 8-10% commission rule, driver names/phones and salaries, accounts for Osbaldo/Andrés.
 
 **Env:** `NEOHAUL_JWT_SECRET` (falls back to `JWT_SECRET`; neither = 503 closed) · `NEOHAUL_OWNER_EMAIL` · `NEOHAUL_OCR_MODEL` (`claude-haiku-4-5-20251001`) · `NEOHAUL_AI=off` · `NEOHAUL_MAX_FILE_MB` (10) · `NEOHAUL_SEED=off` · `NEOHAUL_DATABASE_URL`. Health: `GET /neohaul/health` (`ticket_reader`: modelo | captura_manual).

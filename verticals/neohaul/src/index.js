@@ -51,7 +51,7 @@ const ROLES = ['soporte', 'director', 'administrador', 'capturista', 'contador']
 const SUPER = ['owner', 'soporte']; // hacen absolutamente todo, incluido crear directores y soporte
 const EMPRESAS = ['NeoHaul', 'TTS', 'SEMAQSA', 'Externo'];
 const UNIDADES = ['tonelada', 'dia', 'viaje'];
-const CATEG_GASTO = ['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'maniobras', 'talachas', 'nomina', 'otros'];
+const CATEG_GASTO = ['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'maniobras', 'talachas', 'renta_equipo', 'nomina', 'otros'];
 const DIAS = ['lun', 'mar', 'mie', 'jue', 'vie', 'sab', 'dom'];
 const INCIDENCIAS = ['asistio', 'retardo', 'falto', 'incapacidad', 'vacaciones', 'descanso'];
 
@@ -963,12 +963,20 @@ api.get('/gastos', async (req, res) => {
 const GASTO_FIELDS = {
   fecha: (v) => date(v) || undefined, proveedor: (v) => str(v, 200) || undefined, folio: (v) => strOrNull(v, 60), concepto: (v) => strOrNull(v, 300),
   categoria: (v) => (CATEG_GASTO.includes(v) ? v : undefined), truck_id: (v) => (v ? intId(v) : null), obra_id: (v) => (v ? intId(v) : null),
-  prioridad: (v) => (['alta', 'media', 'baja', ''].includes(v) ? v || null : undefined), file_id: (v) => (v ? intId(v) : null)
+  prioridad: (v) => (['alta', 'media', 'baja', ''].includes(v) ? v || null : undefined), file_id: (v) => (v ? intId(v) : null),
+  viaje_id: (v) => (v ? intId(v) : null)
 };
 async function gastoRefs(req, g) {
   if (g.truck_id && !(await own('nh_trucks', g.truck_id, req.tenant))) return false;
   if (g.obra_id && !(await own('nh_obras', g.obra_id, req.tenant))) return false;
   if (g.file_id && !(await one('SELECT id FROM nh_files WHERE id=:id AND tenant_id=:t', { id: g.file_id, t: req.tenant }))) return false;
+  if (g.viaje_id) {
+    // Un gasto de un viaje (renta de plataforma, maniobra) cuenta en la obra de ese viaje. Si no se dijo la obra, se toma del viaje.
+    const v = await own('nh_viajes', g.viaje_id, req.tenant);
+    if (!v) return false;
+    if (g.obra_id && g.obra_id !== v.obra_id) return 'obra_distinta';
+    if (!g.obra_id) g.obra_id = v.obra_id;
+  }
   return true;
 }
 api.post('/gastos', async (req, res) => {
@@ -979,7 +987,9 @@ api.post('/gastos', async (req, res) => {
   const cajaChica = b.pago === 'caja_chica';
   let saldo = b.saldo != null && b.saldo !== '' ? moneyIn(b.saldo) : total;
   if (saldo == null || saldo > total) return res.status(400).json({ error: 'saldo_invalido' });
-  if (!(await gastoRefs(req, g))) return res.status(404).json({ error: 'not_found' });
+  const refs = await gastoRefs(req, g);
+  if (refs === 'obra_distinta') return res.status(400).json({ error: 'obra_distinta_del_viaje' });
+  if (!refs) return res.status(404).json({ error: 'not_found' });
   // Caja chica: se paga de contado, así que nace pagado y nunca entra al PPS. Debe decir a qué camión u obra va.
   if (cajaChica && !g.truck_id && !g.obra_id) return res.status(400).json({ error: 'caja_chica_sin_destino' });
   if (cajaChica) { saldo = 0; Object.assign(g, { pago: 'caja_chica', estado: 'pagado', fecha_pago: g.fecha }); }
@@ -995,7 +1005,10 @@ api.patch('/gastos/:id', async (req, res) => {
   if (!prev) return res.status(404).json({ error: 'not_found' });
   const b = req.body || {}, g = {};
   for (const [k, fn] of Object.entries(GASTO_FIELDS)) if (k in b) { const v = fn(b[k]); if (v !== undefined) g[k] = v; }
-  if (!(await gastoRefs(req, g))) return res.status(404).json({ error: 'not_found' });
+  if (g.viaje_id && !('obra_id' in g)) g.obra_id = null; // la obra se toma del viaje nuevo
+  const refs = await gastoRefs(req, g);
+  if (refs === 'obra_distinta') return res.status(400).json({ error: 'obra_distinta_del_viaje' });
+  if (!refs) return res.status(404).json({ error: 'not_found' });
   if (g.truck_id && (await one('SELECT id FROM nh_gasto_reparto WHERE gasto_id=:g AND tenant_id=:t LIMIT 1', { g: id, t: req.tenant }))) {
     return res.status(409).json({ error: 'ya_repartido' }); // contarlo en un camión y además repartido lo duplicaría en el tablero
   }
@@ -1029,6 +1042,51 @@ api.post('/gastos/:id/autorizar', adminOnly, async (req, res) => {
     { u: quitar ? null : req.user.id, id, t: req.tenant });
   audit(req, quitar ? 'gasto_desautorizado' : 'gasto_autorizado', `${id} ${g.proveedor} ${M.pesos(g.total)}`);
   res.json(r[0]);
+});
+
+/* ── antigüedad de lo que se debe y facturas de más de 90 días ── */
+async function antiguedadDe(tenant) {
+  const gs = await sel(`SELECT id, fecha, proveedor, folio, saldo, revisado_at, revisado_nota FROM nh_gastos
+    WHERE tenant_id=:t AND estado<>'pagado' AND saldo>0 AND pago<>'caja_chica'`, { t: tenant });
+  const a = A.antiguedadPagar(gs, hoyMx()), P = (c) => M.fromCents(c);
+  const tramos = {}; for (const [k, v] of Object.entries(a.tramos)) tramos[k] = { monto: P(v.monto), n: v.n };
+  return { hoy: hoyMx(), total: P(a.total), tramos, sin_revisar: a.sin_revisar,
+    proveedores: a.proveedores.map((p) => ({ ...p, total: P(p.total), d0_30: P(p.d0_30), d31_60: P(p.d31_60), d61_90: P(p.d61_90), d90_mas: P(p.d90_mas) })),
+    mas_de_90: a.mas_de_90.map((v) => ({ ...v, saldo: P(v.saldo) })) };
+}
+api.get('/gastos/antiguedad', async (req, res) => res.json(await antiguedadDe(req.tenant)));
+/** Marca una factura vieja como confirmada con el proveedor (o lo quita). No cambia ningún monto. */
+api.post('/gastos/:id/revisar', async (req, res) => {
+  const id = intId(req.params.id), g = id && (await own('nh_gastos', id, req.tenant));
+  if (!g) return res.status(404).json({ error: 'not_found' });
+  if (g.estado === 'pagado' || g.pago === 'caja_chica') return res.status(409).json({ error: 'transicion_invalida' });
+  const quitar = !!(req.body && req.body.quitar), nota = strOrNull(req.body && req.body.nota, 300);
+  if (!quitar && !nota) return res.status(400).json({ error: 'falta_nota' });
+  const [r] = await exec(`UPDATE nh_gastos SET revisado_at=${quitar ? 'NULL' : 'NOW()'}, revisado_por=:u, revisado_nota=:n WHERE id=:id AND tenant_id=:t RETURNING id, revisado_at, revisado_nota`,
+    { u: quitar ? null : req.user.id, n: quitar ? null : nota, id, t: req.tenant });
+  audit(req, quitar ? 'gasto_revision_quitada' : 'gasto_revisado', `${id} ${g.proveedor}`);
+  res.json(r[0]);
+});
+
+/* ── resultado por obra: lo cobrado por sus viajes menos los gastos cargados a la obra ── */
+async function resultadoObrasDe(tenant, desde, hasta) {
+  const viajes = await sel(`SELECT v.obra_id, o.nombre AS obra, COUNT(*)::int AS n, SUM(v.importe) AS importe FROM nh_viajes v
+    JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id WHERE v.tenant_id=:t AND v.fecha BETWEEN :d AND :h GROUP BY v.obra_id, o.nombre`, { t: tenant, d: desde, h: hasta });
+  const costos = await sel(`SELECT o.id AS obra_id, o.nombre AS obra, g.categoria, SUM(g.total) AS total FROM nh_gastos g
+    LEFT JOIN nh_viajes v ON v.id=g.viaje_id AND v.tenant_id=g.tenant_id
+    JOIN nh_obras o ON o.id=COALESCE(g.obra_id, v.obra_id) AND o.tenant_id=g.tenant_id
+    WHERE g.tenant_id=:t AND g.fecha BETWEEN :d AND :h GROUP BY o.id, o.nombre, g.categoria`, { t: tenant, d: desde, h: hasta });
+  const r = A.resultadoObras(viajes, costos), P = (c) => M.fromCents(c);
+  return { desde, hasta,
+    filas: r.filas.map((f) => ({ ...f, ingresos: P(f.ingresos), directos: P(f.directos), resultado: P(f.resultado),
+      por_categoria: Object.fromEntries(Object.entries(f.por_categoria).map(([k, v]) => [k, P(v)])) })),
+    total: { ingresos: P(r.total.ingresos), directos: P(r.total.directos), resultado: P(r.total.resultado) },
+    nota: 'Ingresos = viajes de la obra antes de IVA (capturados y confirmados). Gastos directos = los cargados a la obra o a uno de sus viajes (renta de plataforma, caja chica, maniobras). El diésel, la nómina y el mantenimiento de los camiones se miden por camión, no aquí.' };
+}
+api.get('/obras/resultado', async (req, res) => {
+  const hasta = date(req.query.hasta) || hoyMx(), desde = date(req.query.desde) || M.sumarDias(hasta, -27);
+  if (A.diffDays(desde, hasta) < 0 || A.diffDays(desde, hasta) > 400) return res.status(400).json({ error: 'rango_invalido' });
+  res.json(await resultadoObrasDe(req.tenant, desde, hasta));
 });
 
 /* ── caja chica: fondo, reposiciones y gastos de contado por camión u obra ── */
@@ -1763,6 +1821,9 @@ async function saludDe(tenant) {
   });
   const ex = (await one(`SELECT (SELECT COUNT(DISTINCT o.client_id) FROM nh_obras o WHERE o.tenant_id=:t AND o.active)::int AS clientes_n,
       (SELECT COUNT(*) FROM nh_nomina WHERE tenant_id=:t AND semana > :h::date - 35)::int AS nominas_4s`, t)) || {};
+  { const ant = await antiguedadDe(tenant); ex.pagar_90 = { n: ant.mas_de_90.length, saldo: M.toCents(ant.tramos.d90_mas.monto), sin_revisar: ant.sin_revisar }; }
+  { const ro = await resultadoObrasDe(tenant, M.sumarDias(hoy, -83), hoy);
+    ex.obras_pierden = ro.filas.filter((f) => f.directos > 0 && f.resultado < 0).map((f) => ({ obra: f.obra, ingresos: M.toCents(f.ingresos), directos: M.toCents(f.directos), resultado: M.toCents(f.resultado) })); }
   ex.obras_sin_ingeniero = (await sel("SELECT nombre FROM nh_obras WHERE tenant_id=:t AND active AND (ingeniero IS NULL OR ingeniero_tel IS NULL) ORDER BY nombre", t)).map((o) => o.nombre);
   const out = {
     hoy, calificacion: score, montecarlo: mc, semanas: hist.slice(-12), embudo, detenido, promedio_semanal_ingresos: promIng,
@@ -1810,7 +1871,7 @@ api.post('/drivers/importar', async (req, res) => {
 
 /* ── Dalia: preguntas sobre la operación (solo lectura, mismos cálculos que el tablero) ── */
 const dalia = require('./dalia');
-const daliaDeps = () => ({ hoyMx, sel, M, A, tableroDe, saludDe, nominaCfg: nominaCfgDe, diasCredito: DIAS_CREDITO, lectorConModelo: () => llm.aiEnabled(), iniSem, decisionDe });
+const daliaDeps = () => ({ hoyMx, sel, M, A, tableroDe, saludDe, nominaCfg: nominaCfgDe, diasCredito: DIAS_CREDITO, lectorConModelo: () => llm.aiEnabled(), iniSem, decisionDe, antiguedadDe, resultadoObrasDe });
 api.post('/dalia/chat', async (req, res) => {
   const k = 'dalia|' + req.user.id;
   if (tooMany(k, 40)) return res.status(429).json({ reply: 'Me hiciste muchas preguntas seguidas. Espera unos minutos y seguimos.', error: 'too_many' });

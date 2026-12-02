@@ -105,6 +105,50 @@ function antiguedad(facturas, hoy, plazo) {
   return o;
 }
 
+/**
+ * Antigüedad de lo que NeoHaul DEBE (cuentas por pagar), por fecha de la factura. Centavos.
+ * Devuelve totales por tramo, una fila por proveedor y la lista de facturas de más de 90 días.
+ */
+function antiguedadPagar(gastos, hoy) {
+  const K = ['d0_30', 'd31_60', 'd61_90', 'd90_mas'];
+  const tramo = (d) => (d <= 30 ? 'd0_30' : d <= 60 ? 'd31_60' : d <= 90 ? 'd61_90' : 'd90_mas');
+  const tot = {}; K.forEach((k) => { tot[k] = { monto: 0, n: 0 }; });
+  const prov = new Map(), viejas = [];
+  let total = 0;
+  for (const g of gastos || []) {
+    const c = toC(g.saldo); if (c <= 0) continue;
+    const dias = Math.max(0, diffDays(String(g.fecha).slice(0, 10), hoy)), k = tramo(dias);
+    total += c; tot[k].monto += c; tot[k].n++;
+    const nombre = String(g.proveedor || '(sin proveedor)').trim();
+    if (!prov.has(nombre)) { const o = { proveedor: nombre, total: 0, n: 0, mas_vieja: dias }; K.forEach((x) => { o[x] = 0; }); prov.set(nombre, o); }
+    const p = prov.get(nombre); p[k] += c; p.total += c; p.n++; if (dias > p.mas_vieja) p.mas_vieja = dias;
+    if (k === 'd90_mas') viejas.push({ id: g.id, fecha: String(g.fecha).slice(0, 10), proveedor: nombre, folio: g.folio || null, saldo: c, dias,
+      revisado: !!g.revisado_at, revisado_at: g.revisado_at || null, revisado_nota: g.revisado_nota || null });
+  }
+  viejas.sort((a, b) => b.dias - a.dias);
+  const proveedores = [...prov.values()].sort((a, b) => b.total - a.total);
+  return { total, tramos: tot, proveedores, mas_de_90: viejas, sin_revisar: viejas.filter((v) => !v.revisado).length };
+}
+
+/**
+ * Resultado por obra: lo que se cobró por sus viajes (antes de IVA) menos los gastos que se le cargaron directo
+ * (gastos con obra o con un viaje de esa obra: renta de plataforma, caja chica, maniobras…). Centavos.
+ * NO incluye diésel, nómina ni mantenimiento de los camiones: esos se miden por camión.
+ */
+function resultadoObras(viajes, costos) {
+  const m = new Map();
+  const fila = (id, nombre) => { if (!m.has(id)) m.set(id, { obra_id: id, obra: nombre, viajes: 0, ingresos: 0, directos: 0, por_categoria: {} }); return m.get(id); };
+  for (const v of viajes || []) { const f = fila(v.obra_id, v.obra); f.viajes += Number(v.n) || 0; f.ingresos += toC(v.importe); }
+  for (const c of costos || []) {
+    const f = fila(c.obra_id, c.obra), x = toC(c.total);
+    f.directos += x; f.por_categoria[c.categoria] = (f.por_categoria[c.categoria] || 0) + x;
+  }
+  const filas = [...m.values()].map((f) => ({ ...f, resultado: f.ingresos - f.directos, margen: f.ingresos ? (f.ingresos - f.directos) / f.ingresos : null }))
+    .sort((a, b) => b.ingresos - a.ingresos || b.directos - a.directos);
+  const t = filas.reduce((a, f) => ({ ingresos: a.ingresos + f.ingresos, directos: a.directos + f.directos }), { ingresos: 0, directos: 0 });
+  return { filas, total: { ...t, resultado: t.ingresos - t.directos } };
+}
+
 const lin = (v, malo, bueno) => (bueno > malo ? Math.max(0, Math.min(1, (v - malo) / (bueno - malo))) : Math.max(0, Math.min(1, (malo - v) / (malo - bueno))));
 /**
  * Calificación de la operación 0-100. Reglas fijas; cada parte dice cómo se calculó.
@@ -127,4 +171,4 @@ function calificacion(d) {
   return { puntos, nivel: puntos >= 75 ? 'sana' : puntos >= 50 ? 'atencion' : 'riesgo', partes, peso_calificado: pesoTotal };
 }
 
-module.exports = { semanas, monteCarlo, concentracion, antiguedad, calificacion, rng, lunes, addDays, diffDays, toC, MIN_SEMANAS };
+module.exports = { semanas, monteCarlo, concentracion, antiguedad, antiguedadPagar, resultadoObras, calificacion, rng, lunes, addDays, diffDays, toC, MIN_SEMANAS };

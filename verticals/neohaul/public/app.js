@@ -43,7 +43,7 @@
     usa_pdf_o_xml_del_cfdi: 'Sube el PDF o el XML de la factura (CFDI) de la gasolinera.', no_es_factura_de_combustible: 'Ese PDF no parece una factura de combustible con cargas.',
     no_es_pps: 'No encontré las columnas NUM FACT y PROVEEDOR de la propuesta de pagos.', tiene_cargas: 'Esa factura ya tiene sus cargas: asígnalas por camión en lugar de repartir por km.',
     sin_cargas: 'No encontré cargas en la factura.', caja_chica_sin_destino: 'Un gasto de caja chica debe ir a un camión o a una obra.',
-    diesel_sin_autorizar: 'Esa factura de diésel todavía no está autorizada. Autorízala primero (se autorizan los lunes).', es_caja_chica: 'Ese gasto se pagó con caja chica; no entra al PPS.',
+    diesel_sin_autorizar: 'Esa factura de diésel todavía no está autorizada. Autorízala primero (se autorizan los lunes).', es_caja_chica: 'Ese gasto se pagó con caja chica; no entra al PPS.', obra_distinta_del_viaje: 'El viaje es de otra obra; deja la obra vacía y se toma la del viaje.', falta_nota: 'Escribe qué te dijo el proveedor.', rango_invalido: 'Revisa las fechas: Desde debe ser antes que Hasta y no más de un año.',
     ya_programado: 'Esa factura ya está programada; primero quítala de la propuesta.', decision_invalida: 'Decisión no válida.', m3_invalido: 'Los m³ no son válidos.',
     sin_viajes_en_archivo: 'El archivo no trae viajes válidos.', rango_muy_largo: 'El Excel abarca más de dos meses; súbelo por semanas o por mes.', falta_texto: 'Pega el mensaje del pedido.',
     sin_columna_toneladas: 'No encontré la columna de toneladas.', dia_invalido: 'Día no válido.', monto_fuera_de_rango: 'Ese monto está fuera de rango.', cargas_repetidas: 'La factura trae folios de despacho repetidos.', saldo_invalido: 'El saldo no puede ser mayor que el total.', faltan_datos: 'Faltan datos obligatorios.'
@@ -147,7 +147,7 @@
 
   const VIEWS = [
     ['grp', 'Semana'], ['tablero', 'Tablero'], ['pedidos', 'Pedidos'], ['viajes', 'Viajes'],
-    ['grp', 'Cobro'], ['estimaciones', 'Estimaciones'], ['facturas', 'Facturas'],
+    ['grp', 'Cobro'], ['estimaciones', 'Estimaciones'], ['facturas', 'Facturas'], ['obras', 'Resultado por obra'],
     ['grp', 'Costos'], ['pps', 'Decisión del jueves'], ['gastos', 'Gastos y diésel'], ['caja', 'Caja chica'], ['nomina', 'Nómina'], ['taller', 'Taller'],
     ['grp', 'Ajustes'], ['personal', 'Choferes y nómina'], ['catalogos', 'Catálogos'], ['usuarios', 'Usuarios'], ['cuenta', 'Mi cuenta'], ['guia', 'Guía de usuario']
   ];
@@ -756,7 +756,7 @@
           ${(v.alertas || []).map((a) => `<div><span class="pill warn">${esc(ALERTA[a.codigo] || a.codigo)}</span></div>`).join('')}</td>
         <td class="n" data-l="Cantidad">${qty(v.cantidad)} ${UN[v.unidad]}</td><td class="n" data-l="Importe">${pesos(v.importe)}</td>
         <td data-l="Estado"><span class="pill ${v.estado === 'confirmado' ? 'ok' : 'warn'}">${v.estado}</span>${v.estimacion_id ? ' <span class="pill acc">en estimación</span>' : ''}</td>
-        <td data-l="">${canEdit() && !v.estimacion_id ? `<button class="btn small" data-ed="${v.id}">Editar</button>${canDel() ? ` <button class="btn small danger" data-del="${v.id}">Borrar</button>` : ''}` : ''}</td></tr>`).join('')
+        <td data-l=""><div class="row">${canEdit() && !v.estimacion_id ? `<button class="btn small" data-ed="${v.id}">Editar</button>${canDel() ? ` <button class="btn small danger" data-del="${v.id}">Borrar</button>` : ''}` : ''}${canEdit() ? ` <button class="btn small" data-gv="${v.id}">Gasto del viaje</button>` : ''}</div></td></tr>`).join('')
       || '<tr><td colspan="10" class="muted">Sin viajes esta semana.</td></tr>'}</tbody></table></div>`;
     document.getElementById('wk').onchange = (e) => { S.vDesde = lunes(e.target.value); R.viajes(); };
     document.getElementById('ob').onchange = (e) => { S.vObra = e.target.value; R.viajes(); };
@@ -770,7 +770,8 @@
       await api('viajes/confirmar', { method: 'POST', body: { ids } }); R.viajes();
     };
     main().onclick = async (e) => {
-      const ed = e.target.closest('[data-ed]'), del = e.target.closest('[data-del]');
+      const ed = e.target.closest('[data-ed]'), del = e.target.closest('[data-del]'), gv = e.target.closest('[data-gv]');
+      if (gv) return gastoViaje(vs.find((x) => String(x.id) === gv.dataset.gv));
       if (ed) { const v = vs.find((x) => String(x.id) === ed.dataset.ed); abrirViaje(v, null, v.ticket_file_id, null); }
       if (del && confirm('¿Borrar este viaje?')) { try { await api('viajes/' + del.dataset.del, { method: 'DELETE' }); R.viajes(); } catch (er) { alert(errMsg(er)); } }
     };
@@ -898,15 +899,65 @@
     });
     m.addEventListener('click', (ev) => { if (ev.target.closest('[data-close]') && S.view === 'gastos') R.gastos(); });
   }
+  /** Cuánto se debe por antigüedad y las facturas de más de 90 días para confirmar con el proveedor. */
+  function antiguedadCard(a) {
+    const T = [['d0_30', '0 a 30 días'], ['d31_60', '31 a 60'], ['d61_90', '61 a 90'], ['d90_mas', 'Más de 90']];
+    return `<details class="card"${a.sin_revisar ? ' open' : ''}><summary><b>Antigüedad de lo que se debe</b> · ${pesos(a.total)}${a.sin_revisar ? ` · <span class="pill warn">${a.sin_revisar} de más de 90 días sin confirmar</span>` : ''}</summary>
+      <div class="grid" style="margin:10px 0">${T.map(([k, l]) => `<div class="kpi${k === 'd90_mas' && a.tramos[k].monto ? ' bad' : ''}"><div class="l">${l}</div><div class="v">${pesos(a.tramos[k].monto)}</div><div class="n">${pl(a.tramos[k].n, 'factura', 'facturas')}</div></div>`).join('')}</div>
+      <div class="tbl"><table class="cards"><thead><tr><th>Proveedor</th>${T.map(([, l]) => `<th class="n">${l}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>
+      ${a.proveedores.slice(0, 15).map((p) => `<tr><td data-l="Proveedor">${esc(p.proveedor)}</td>${T.map(([k, l]) => `<td class="n" data-l="${l}">${p[k] ? pesos(p[k]) : '—'}</td>`).join('')}<td class="n" data-l="Total"><b>${pesos(p.total)}</b></td></tr>`).join('')}</tbody></table></div>
+      ${a.mas_de_90.length ? `<h3>Facturas de más de 90 días</h3><p class="muted">Confirma con cada proveedor si el saldo sigue vigente. Un saldo que ya no se debe infla la propuesta del jueves.</p>
+      <div class="tbl"><table class="cards"><thead><tr><th>Fecha</th><th>Proveedor</th><th class="n">Días</th><th class="n">Saldo</th><th>Con el proveedor</th><th></th></tr></thead><tbody>
+      ${a.mas_de_90.map((v) => `<tr><td data-l="Fecha">${fmtF(v.fecha)}</td><td data-l="Proveedor">${esc(v.proveedor)}<div class="muted">${esc(v.folio || '')}</div></td><td class="n" data-l="Días">${v.dias}</td><td class="n" data-l="Saldo">${pesos(v.saldo)}</td>
+        <td data-l="Con el proveedor">${v.revisado ? `<span class="pill ok">confirmado</span><div class="muted">${esc(v.revisado_nota || '')}</div>` : '<span class="pill warn">sin confirmar</span>'}</td>
+        <td data-l="">${canEdit() ? `<button class="btn small" data-rev="${v.id}">Confirmado con el proveedor</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}</details>`;
+  }
+
+  /* ── resultado por obra ── */
+  R.obras = async function () {
+    const hasta = S.oHasta || hoy(), desde = S.oDesde || dias(hasta, -27);
+    const r = await api(`obras/resultado?desde=${desde}&hasta=${hasta}`);
+    const cats = [...new Set(r.filas.flatMap((f) => Object.keys(f.por_categoria)))];
+    main().innerHTML = `<h1>Resultado por obra</h1><p class="sub">${esc(r.nota)}</p>
+      <div class="row noprint" style="margin-bottom:10px"><label class="muted">Desde</label><input type="date" id="od" value="${desde}" style="max-width:170px"><label class="muted">Hasta</label><input type="date" id="oh" value="${hasta}" style="max-width:170px"></div>
+      <div class="grid" style="margin-bottom:12px"><div class="kpi"><div class="l">Cobrado (antes de IVA)</div><div class="v">${pesos(r.total.ingresos)}</div></div>
+        <div class="kpi"><div class="l">Gastos directos</div><div class="v">${pesos(r.total.directos)}</div></div>
+        <div class="kpi${r.total.resultado < 0 ? ' bad' : ''}"><div class="l">Resultado</div><div class="v">${pesos(r.total.resultado)}</div></div></div>
+      <div class="card tbl"><table class="cards"><thead><tr><th>Obra</th><th class="n">Viajes</th><th class="n">Cobrado</th>${cats.map((c) => `<th class="n">${esc(c.replace(/_/g, ' '))}</th>`).join('')}<th class="n">Gastos directos</th><th class="n">Resultado</th><th class="n">Margen</th></tr></thead><tbody>
+      ${r.filas.map((f) => `<tr><td data-l="Obra">${esc(f.obra)}</td><td class="n" data-l="Viajes">${f.viajes}</td><td class="n" data-l="Cobrado">${pesos(f.ingresos)}</td>
+        ${cats.map((c) => `<td class="n" data-l="${esc(c)}">${f.por_categoria[c] ? pesos(f.por_categoria[c]) : '—'}</td>`).join('')}
+        <td class="n" data-l="Gastos directos">${pesos(f.directos)}</td><td class="n" data-l="Resultado"><b${f.resultado < 0 ? ' style="color:var(--bad)"' : ''}>${pesos(f.resultado)}</b></td>
+        <td class="n" data-l="Margen">${f.margen == null ? '—' : Math.round(f.margen * 100) + '%'}</td></tr>`).join('')
+      || `<tr><td colspan="${6 + cats.length}" class="muted">Sin viajes ni gastos de obra en esas fechas.</td></tr>`}</tbody></table></div>`;
+    document.getElementById('od').onchange = (e) => { S.oDesde = e.target.value; R.obras(); };
+    document.getElementById('oh').onchange = (e) => { S.oHasta = e.target.value; R.obras(); };
+  };
+
+  /** Gasto ligado a un viaje (renta de una plataforma, maniobra): cuenta en la obra del viaje. */
+  function gastoViaje(v) {
+    const m = modal(`<h2 style="margin-top:0">Gasto del viaje · ${esc(v.obra)} · ${fmtF(v.fecha)}</h2><p class="muted">Por ejemplo la renta de una plataforma para este viaje. Cuenta en la obra del viaje.</p>
+      <form class="form"><div><label>Fecha</label><input type="date" name="fecha" value="${String(v.fecha).slice(0, 10)}"></div><div><label>Proveedor</label><input name="proveedor" required></div>
+      <div><label>Categoría</label><select name="categoria">${['renta_equipo', 'maniobras', 'casetas', 'talachas', 'otros'].map((c) => `<option>${c}</option>`).join('')}</select></div>
+      <div><label>Total</label><input name="total" inputmode="decimal" required></div><div class="wide"><label>Concepto</label><input name="concepto" placeholder="Ej. renta de plataforma 30 t"></div>
+      <div class="wide"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="caja" style="width:auto"> Se pagó con caja chica (no entra al PPS)</label></div>
+      <div class="row wide"><button class="btn primary">Guardar gasto</button><button type="button" class="btn" data-close>Cancelar</button></div><div class="err wide"></div></form>`);
+    m.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const b = formData(e.target), caja = b.caja; delete b.caja; b.viaje_id = v.id; if (caja) b.pago = 'caja_chica';
+      try { await api('gastos', { method: 'POST', body: b }); m.remove(); alert('Gasto guardado en la obra ' + v.obra + '.'); } catch (er) { m.querySelector('.err').textContent = errMsg(er); }
+    };
+  }
+
   R.gastos = async function () {
     const est = S.gEstado || '';
-    const gs = await api('gastos' + (est ? '?estado=' + est : ''));
+    const [gs, ant] = await Promise.all([api('gastos' + (est ? '?estado=' + est : '')), api('gastos/antiguedad').catch(() => null)]);
     const tr = activos('trucks');
     main().innerHTML = `<h1>Gastos y diésel</h1><p class="sub">Cada factura de proveedor va a un camión u obra. La factura de la gasolinera se sube completa y cada carga se asigna a su camión.</p>
       <div class="card row noprint">${canEdit() ? '<button class="btn primary" id="gdiesel">Subir factura de diésel (PDF o XML)</button><button class="btn" id="gpps">Cargar PPS (Excel)</button>' : ''}<a class="btn" href="api/v1/gastos/pps.xlsx?semana=${lunes()}">Descargar PPS de esta semana</a></div>
+      ${ant && ant.total ? antiguedadCard(ant) : ''}
       ${canEdit() ? `<details class="card"><summary><b>Nuevo gasto</b></summary><form id="ng" class="form" style="margin-top:10px">
         <div><label>Fecha</label><input type="date" name="fecha" value="${hoy()}"></div><div><label>Proveedor</label><input name="proveedor" required></div>
-        <div><label>Folio</label><input name="folio"></div><div><label>Categoría</label><select name="categoria">${['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'maniobras', 'talachas', 'nomina', 'otros'].map((c) => `<option>${c}</option>`).join('')}</select></div>
+        <div><label>Folio</label><input name="folio"></div><div><label>Categoría</label><select name="categoria">${['diesel', 'refacciones', 'taller', 'llantas', 'casetas', 'maniobras', 'talachas', 'renta_equipo', 'nomina', 'otros'].map((c) => `<option>${c}</option>`).join('')}</select></div>
         <div><label>Total</label><input name="total" inputmode="decimal" required></div><div><label>Saldo (si ya se abonó)</label><input name="saldo" inputmode="decimal" placeholder="igual al total"></div>
         <div><label>Camión</label><select name="truck_id">${opts(tr, truckLbl, '', 'General / repartir después')}</select></div>
         <div><label>Obra</label><select name="obra_id">${opts(activos('obras'), (o) => o.nombre, '', 'Sin obra')}</select></div>
@@ -941,6 +992,17 @@
     if (gp) gp.onclick = () => ppsModal(() => R.gastos());
     main().onclick = async (e) => {
       const car = e.target.closest('[data-car]'); if (car) return abrirCargas(Number(car.dataset.car));
+      const rev = e.target.closest('[data-rev]');
+      if (rev) {
+        const v = ant.mas_de_90.find((x) => String(x.id) === rev.dataset.rev);
+        const m = modal(`<h2 style="margin-top:0">${esc(v.proveedor)} · ${pesos(v.saldo)}</h2><p class="muted">Factura del ${fmtF(v.fecha)}${v.folio ? ' · folio ' + esc(v.folio) : ''}, ${v.dias} días. Anota lo que te dijo el proveedor. No cambia ningún monto.</p>
+          <div class="form" style="grid-template-columns:1fr"><div><label>Qué dijo el proveedor</label><input name="nota" maxlength="300" value="${esc(v.revisado_nota || '')}" placeholder="Ej. el saldo sigue vigente, lo pagamos en enero"></div>
+          <div class="row"><button class="btn primary" id="ok">Guardar</button>${v.revisado ? '<button class="btn" id="qt">Quitar la marca</button>' : ''}<button class="btn" data-close>Cancelar</button></div><div class="err"></div></div>`);
+        const send = async (body) => { try { await api(`gastos/${v.id}/revisar`, { method: 'POST', body }); m.remove(); R.gastos(); } catch (er) { m.querySelector('.err').textContent = errMsg(er); } };
+        m.querySelector('#ok').onclick = () => send({ nota: val(m, 'nota') });
+        const qt = m.querySelector('#qt'); if (qt) qt.onclick = () => send({ quitar: true });
+        return;
+      }
       const aut = e.target.closest('[data-aut]'); if (aut) { try { await api(`gastos/${aut.dataset.aut}/autorizar`, { method: 'POST', body: {} }); R.gastos(); } catch (er) { alert(errMsg(er)); } return; }
       const b = e.target.closest('[data-rep],[data-prog],[data-pag]'); if (!b) return;
       const g = gs.find((x) => String(x.id) === (b.dataset.rep || b.dataset.prog || b.dataset.pag));

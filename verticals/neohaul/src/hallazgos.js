@@ -113,7 +113,20 @@ function hallazgos(s, extra) {
       evidencia: 'Cargas de diésel por camión contra sus viajes, 4 semanas.', impacto: null, enlace: { href: '#gastos', label: 'Ver diésel' } });
   }
 
-  // 9. Datos que faltan.
+  // 9. Lo que se debe desde hace más de 90 días (el PPS arrastra facturas viejas).
+  const p90 = extra.pagar_90;
+  if (p90 && p90.n > 0 && p90.sin_revisar > 0) add({ codigo: 'NH-PAGAR-VIEJO', severidad: p90.sin_revisar >= 10 ? 'atencion' : 'oportunidad', titulo: 'Facturas por pagar de más de 90 días',
+    diagnostico: `${p90.n} facturas por pagar tienen más de 90 días (${mx(p90.saldo)}); ${p90.sin_revisar} no se han confirmado con el proveedor.`,
+    prescripcion: 'Confirma con cada proveedor si el saldo sigue vigente y anota lo que te dijo en Gastos y diésel > Antigüedad. Un saldo que ya no se debe infla la propuesta del jueves.',
+    evidencia: 'Saldo y fecha de cada factura pendiente.', impacto: p90.saldo, enlace: { href: '#gastos', label: 'Ver antigüedad' } });
+
+  // 10. Obras donde los gastos directos superan lo cobrado.
+  for (const o of (extra.obras_pierden || []).slice(0, 3)) add({ codigo: 'NH-OBRA-PIERDE', severidad: 'atencion', titulo: `${o.obra}: los gastos superan lo cobrado`,
+    diagnostico: `En 12 semanas la obra cobró ${mx(o.ingresos)} y se le cargaron ${mx(o.directos)} en gastos directos: ${mx(o.resultado)}.`,
+    prescripcion: 'Revisa las rentas de plataforma y los gastos de caja chica de esa obra, y si la tarifa cubre el trabajo; si no, habla con el ingeniero de HTR.',
+    evidencia: 'Viajes de la obra contra los gastos cargados a ella o a sus viajes.', impacto: -o.resultado, enlace: { href: '#obras', label: 'Ver resultado por obra' } });
+
+  // 11. Datos que faltan.
   const sinCamion = (s.alertas || []).find((a) => /cargas de diésel/.test(a.texto));
   if (sinCamion) add({ codigo: 'NH-DIESEL-SIN-CAMION', severidad: 'oportunidad', titulo: 'Diésel sin camión asignado',
     diagnostico: sinCamion.texto, prescripcion: 'Asigna cada carga a su camión en Gastos y diésel; sin eso el costo por camión sale incompleto.',
