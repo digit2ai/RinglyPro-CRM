@@ -214,6 +214,18 @@ async function http_() {
     const mf = await req('juez', 'GET', '/mi-ficha');
     ok(mf.s === 200 && mf.j.general.desviacion_total === 6 + 9 && !mf.j.concordancia_colegas, 'juez ve solo su ficha, sin colegas');
     eq((await req('juez', 'GET', '/panel')).s, 404, 'juez no ve el panel');
+    // cuenta con la contraseña de Paso Fino (verificador falso: nunca se llama a pasofino.app desde la prueba)
+    router._test.setPasoFino(async (e, p) => e === 'sit-fq-pf@example.com' && p === 'Clave-De-PasoFino-1');
+    const pfu = await req('adm', 'POST', '/usuarios', { email: 'sit-fq-pf@example.com', role: 'auditor', pasofino: true });
+    ok(pfu.s === 201 && pfu.j.auth_pasofino && !pfu.j.temp_password, 'usuario con clave de Paso Fino: sin contraseña temporal');
+    ok(!(await store.one("SELECT password_hash FROM fq_users WHERE email='sit-fq-pf@example.com' AND tenant_id=:t", { t: T })).password_hash, 'no se guarda ninguna contraseña');
+    eq((await req('pf', 'POST', '/auth/login', { email: 'sit-fq-pf@example.com', password: 'otra' })).s, 401, 'clave de Paso Fino errada: 401');
+    eq((await req('pf', 'POST', '/auth/login', { email: 'sit-fq-pf@example.com', password: 'Clave-De-PasoFino-1' })).s, 200, 'entra con la clave de Paso Fino');
+    eq((await req('pf', 'GET', '/panel')).s, 200, 'sesión válida, sin cambio obligatorio de clave');
+    eq((await req('pf', 'POST', '/auth/password', { current: 'x', new: 'Nueva-Clave-Larga-1' })).s, 400, 'no cambia su clave aquí');
+    eq((await req('adm', 'PATCH', '/usuarios/' + pfu.j.id, { reset_password: true })).s, 400, 'no se restablece una clave de Paso Fino');
+    await req('adm', 'PATCH', '/usuarios/' + pfu.j.id, { active: false });
+    eq((await req('pf', 'GET', '/panel')).s, 401, 'desactivar corta la sesión');
     eq((await req('juez', 'GET', '/jueces/' + jid('HENRY BELTRÁN') + '/ficha')).s, 404, 'juez no ve la ficha de otro');
     eq((await req('juez', 'GET', '/exposiciones/' + ex.j.id)).s, 404, 'juez no ve la planilla');
     eq((await req('aud', 'GET', '/panel')).s, 200, 'auditor ve el panel');

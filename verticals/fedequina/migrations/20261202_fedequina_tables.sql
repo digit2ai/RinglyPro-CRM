@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS fq_users (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS fq_users_email_uq ON fq_users (LOWER(email));
 CREATE INDEX IF NOT EXISTS fq_users_tenant_idx ON fq_users (tenant_id);
+-- Cuentas que entran con la contraseña de Paso Fino (se valida contra pasofino.app; aquí no se guarda ninguna).
+ALTER TABLE fq_users ADD COLUMN IF NOT EXISTS auth_pasofino BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS fq_settings (
   tenant_id INTEGER PRIMARY KEY,

@@ -131,6 +131,19 @@ async function verifyOwnerAgainstCrm(email, password) {
   } catch (_) { return null; }
 }
 
+// Cuentas con auth_pasofino: la contraseña es la de Paso Fino y se valida contra su login.
+// No se guarda ni se registra; solo vale si Paso Fino responde 200 para ese mismo correo.
+const PASOFINO_LOGIN_URL = process.env.FEDEQUINA_PASOFINO_LOGIN_URL || 'https://pasofino.app/api/v1/account/login';
+let verifyPasoFino = async (email, password) => {
+  try {
+    const r = await fetch(PASOFINO_LOGIN_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }), signal: AbortSignal.timeout(8000) });
+    if (r.status !== 200) return false;
+    const j = await r.json().catch(() => null);
+    return !!(j && j.user && String(j.user.email || '').toLowerCase() === email);
+  } catch (_) { return false; }
+};
+const pasofinoFp = (u) => 'pasofino|' + u.id + '|' + u.email.toLowerCase();
+
 api.post('/auth/login', async (req, res) => {
   const email = str(req.body && req.body.email, 200).toLowerCase();
   const password = String((req.body && req.body.password) || '');
@@ -142,7 +155,9 @@ api.post('/auth/login', async (req, res) => {
   if (!email || !password) return res.status(400).json({ error: 'missing_credentials' });
   let user = await one('SELECT * FROM fq_users WHERE LOWER(email)=:e AND tenant_id=:t', { e: email, t: TENANT });
   let ok = false; let crmHash = null;
-  if (user && user.password_hash) ok = await bcrypt.compare(password, user.password_hash);
+  let fpSrc = null;
+  if (user && user.auth_pasofino) { ok = await verifyPasoFino(email, password); fpSrc = ok ? pasofinoFp(user) : null; }
+  else if (user && user.password_hash) ok = await bcrypt.compare(password, user.password_hash);
   else if (email === OWNER_EMAIL && (!user || user.role === 'superadmin')) {
     crmHash = await verifyOwnerAgainstCrm(email, password); ok = !!crmHash;
     if (ok && !user) {
@@ -152,7 +167,7 @@ api.post('/auth/login', async (req, res) => {
   } else await bcrypt.compare(password, '$2a$12$abcdefghijklmnopqrstuuJcB6W6fK3k0n1i3m3e0YcJ9mL0pQkS.');
   if (!ok || !user || !user.active) { noteAttempt(key); noteAttempt('e|' + email); return res.status(401).json({ error: 'invalid_credentials' }); }
   await exec('UPDATE fq_users SET last_login=NOW() WHERE id=:id', { id: user.id });
-  const token = jwt.sign({ uid: user.id, fp: fp(user.password_hash || crmHash) }, SECRET, { audience: AUD, expiresIn: '12h' });
+  const token = jwt.sign({ uid: user.id, fp: fp(fpSrc || user.password_hash || crmHash) }, SECRET, { audience: AUD, expiresIn: '12h' });
   setCookie(res, token, 12 * 3600);
   audit(user, 'login', null);
   res.json({ ok: true, must_change: !!user.must_change });
@@ -163,9 +178,9 @@ api.use(async (req, res, next) => {
   const t = readCookie(req, COOKIE);
   if (!t) return res.status(401).json({ error: 'not_signed_in' });
   let p; try { p = jwt.verify(t, SECRET, { audience: AUD }); } catch (_) { return res.status(401).json({ error: 'not_signed_in' }); }
-  const u = await one('SELECT id,tenant_id,email,name,role,judge_id,must_change,active,password_hash FROM fq_users WHERE id=:id AND tenant_id=:t', { id: p.uid, t: TENANT });
+  const u = await one('SELECT id,tenant_id,email,name,role,judge_id,must_change,active,password_hash,auth_pasofino FROM fq_users WHERE id=:id AND tenant_id=:t', { id: p.uid, t: TENANT });
   if (!u || !u.active) return res.status(401).json({ error: 'not_signed_in' });
-  let hash = u.password_hash;
+  let hash = u.auth_pasofino ? pasofinoFp(u) : u.password_hash;
   if (!hash && u.role === 'superadmin') { const c = await one('SELECT password_hash FROM users WHERE LOWER(email)=:e LIMIT 1', { e: u.email }).catch(() => null); hash = c && c.password_hash; }
   if (fp(hash) !== p.fp) return res.status(401).json({ error: 'not_signed_in' });
   delete u.password_hash;
@@ -178,6 +193,7 @@ api.get('/auth/me', async (req, res) => {
 });
 api.post('/auth/password', async (req, res) => {
   if (req.user.role === 'superadmin') return res.status(400).json({ error: 'owner_uses_crm_password' });
+  if (req.user.auth_pasofino) return res.status(400).json({ error: 'usa_clave_paso_fino' });
   const cur = String((req.body && req.body.current) || ''), nw = String((req.body && req.body.new) || '');
   if (nw.length < 10) return res.status(400).json({ error: 'password_too_short' });
   const row = await one('SELECT password_hash FROM fq_users WHERE id=:id AND tenant_id=:t', { id: req.user.id, t: TENANT });
@@ -656,7 +672,7 @@ api.get('/reportes/juez/:id.pdf', gate(canSeeJudges), async (req, res) => {
 
 /* ── usuarios y ajustes ──────────────────────────────────────────── */
 api.get('/usuarios', gate(isAdmin), async (req, res) => {
-  res.json(await sel(`SELECT u.id,u.email,u.name,u.role,u.judge_id,u.active,u.must_change,u.last_login,j.nombre_canonico AS juez
+  res.json(await sel(`SELECT u.id,u.email,u.name,u.role,u.judge_id,u.active,u.must_change,u.auth_pasofino,u.last_login,j.nombre_canonico AS juez
     FROM fq_users u LEFT JOIN fq_judges j ON j.id=u.judge_id WHERE u.tenant_id=:t ORDER BY u.role,u.email`, { t: TENANT }));
 });
 api.post('/usuarios', gate(isAdmin), async (req, res) => {
@@ -668,11 +684,12 @@ api.post('/usuarios', gate(isAdmin), async (req, res) => {
   if (email === OWNER_EMAIL) return res.status(409).json({ error: 'reservado' });
   const jid = b.role === 'juez' ? intId(b.judge_id) : null;
   if (b.role === 'juez' && !(jid && await one('SELECT id FROM fq_judges WHERE id=:j AND tenant_id=:t', { j: jid, t: TENANT }))) return res.status(400).json({ error: 'juez_requerido' });
-  const pw = tempPassword();
-  const [rows] = await exec(`INSERT INTO fq_users (tenant_id,email,name,role,judge_id,password_hash,must_change) VALUES (:t,:e,:n,:r,:j,:h,TRUE)
-    ON CONFLICT DO NOTHING RETURNING id,email,role`, { t: TENANT, e: email, n: str(b.name, 120) || null, r: b.role, j: jid, h: await bcrypt.hash(pw, 12) });
+  const pf = b.pasofino === true;
+  const pw = pf ? null : tempPassword();
+  const [rows] = await exec(`INSERT INTO fq_users (tenant_id,email,name,role,judge_id,password_hash,must_change,auth_pasofino) VALUES (:t,:e,:n,:r,:j,:h,:m,:pf)
+    ON CONFLICT DO NOTHING RETURNING id,email,role,auth_pasofino`, { t: TENANT, e: email, n: str(b.name, 120) || null, r: b.role, j: jid, h: pf ? null : await bcrypt.hash(pw, 12), m: !pf, pf });
   if (!rows.length) return res.status(409).json({ error: 'ya_existe' });
-  audit(req.user, 'usuario_creado', email + ' (' + b.role + ')');
+  audit(req.user, 'usuario_creado', email + ' (' + b.role + (pf ? ', clave de Paso Fino' : '') + ')');
   res.status(201).json({ ...rows[0], temp_password: pw });
 });
 api.patch('/usuarios/:id', gate(isAdmin), async (req, res) => {
@@ -681,6 +698,7 @@ api.patch('/usuarios/:id', gate(isAdmin), async (req, res) => {
   if (u.role === 'admin' && R(req) !== 'superadmin') return res.status(404).json({ error: 'not_found' });
   const b = req.body || {};
   let pw = null;
+  if (b.reset_password && u.auth_pasofino) return res.status(400).json({ error: 'usa_clave_paso_fino' });
   if (b.reset_password) {
     pw = tempPassword();
     await exec('UPDATE fq_users SET password_hash=:h, must_change=TRUE WHERE id=:id AND tenant_id=:t', { h: await bcrypt.hash(pw, 12), id: u.id, t: TENANT });
@@ -726,4 +744,4 @@ function wrapAll(r) {
 wrapAll(api);
 
 module.exports = router;
-module.exports._test = { store, engine, importer, TENANT };
+module.exports._test = { store, engine, importer, TENANT, setPasoFino: (f) => { verifyPasoFino = f; } };
