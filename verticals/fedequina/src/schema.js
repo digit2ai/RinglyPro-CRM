@@ -45,6 +45,10 @@ async function seedJudges(db, tenant, t) {
   }
 }
 
+// Cuentas que entran con su contraseña de Paso Fino (auth_pasofino): aquí no se guarda ninguna contraseña.
+// Solo se crean si el correo no existe; nunca cambian una cuenta existente.
+const CUENTAS_PASOFINO = [['mauricio@equimind.app', 'Mauricio', 'admin']];
+
 async function init(db, tenant) {
   const sql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '20261202_fedequina_tables.sql'), 'utf8');
   await db.transaction(async (t) => {
@@ -52,6 +56,10 @@ async function init(db, tenant) {
     await db.query(sql, { transaction: t });
     await db.query('INSERT INTO fq_settings (tenant_id) VALUES (:t) ON CONFLICT DO NOTHING', { replacements: { t: tenant }, transaction: t });
     if (process.env.FEDEQUINA_SEED !== 'off') await seedJudges(db, tenant, t);
+    if (process.env.FEDEQUINA_SEED !== 'off') for (const [e, n, r] of CUENTAS_PASOFINO) {
+      await db.query(`INSERT INTO fq_users (tenant_id,email,name,role,auth_pasofino,must_change) SELECT :t,:e,:n,:r,TRUE,FALSE
+        WHERE NOT EXISTS (SELECT 1 FROM fq_users WHERE LOWER(email)=:e)`, { replacements: { t: tenant, e, n, r }, transaction: t });
+    }
   });
 }
-module.exports = { init, seedJudges, JUECES };
+module.exports = { init, seedJudges, JUECES, CUENTAS_PASOFINO };
