@@ -164,6 +164,8 @@ router.get('/pagar/:item', async (req, res) => {
     const meta = { cliente: 'Materiales Forzza', factura: item.factura, item: req.params.item };
     const session = await stripe.checkout.sessions.create({
       mode: item.mode,
+      // Solo tarjeta: Link agregaba una verificación más y el pago de Forzza se quedaba sin terminar (2026-12-14).
+      payment_method_types: ['card'],
       line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: item.cents, product_data: { name: item.name, images: ['https://aiagent.ringlypro.com/stripe/digit2ai-round.png'] }, ...(item.mode === 'subscription' ? { recurring: { interval: 'month' } } : {}) } }],
       metadata: meta,
       ...(item.mode === 'subscription'
