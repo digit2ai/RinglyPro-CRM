@@ -380,7 +380,27 @@ function columnsFromPlan(plan) {
   };
 }
 
+// ---------------------------------------------------------------------
+// Idioma: en una camara hispana el plan que escribe la IA debe estar en
+// español. Cuenta los textos del plan que parecen ingles (claves y enums
+// fuera). Devuelve { total, english, share, samples }.
+// ---------------------------------------------------------------------
+const { looksEnglish } = require('./es-messages');
+const SKIP_KEYS = new Set(['likelihood', '__calc', '__origen', '__regeneraciones', 'revenue_basis', 'sectors', 'preferred_regions', 'basis']);
+function englishShare(plan) {
+  const texts = [];
+  (function walk(v, key) {
+    if (SKIP_KEYS.has(key)) return;
+    if (typeof v === 'string') { if (v.trim().split(/\s+/).length >= 3) texts.push(v); return; }
+    if (Array.isArray(v)) { v.forEach(x => walk(x, key)); return; }
+    if (v && typeof v === 'object') Object.keys(v).forEach(k => walk(v[k], k));
+  })(plan || {}, '');
+  const eng = texts.filter(looksEnglish);
+  return { total: texts.length, english: eng.length, share: texts.length ? eng.length / texts.length : 0, samples: eng.slice(0, 3) };
+}
+
 module.exports = {
+  englishShare,
   PROJECT_TYPES, VISIBILITY, CHOOSABLE_VISIBILITY, CONTRIBUTION_TIERS,
   projectType, isBusiness, normalizeVisibility, accessLevel, summaryView,
   horizonMonths, periodsPerYear, revenueFromTiers, recalcPlan, coherence,

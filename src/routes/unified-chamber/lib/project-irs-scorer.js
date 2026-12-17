@@ -248,7 +248,7 @@ function scoreBankingMatch(plan, project, team) {
 
 // ----- optional AI synthesis pass -----
 
-async function maybeAiAdjust(plan, project, team, components, baseScore) {
+async function maybeAiAdjust(plan, project, team, components, baseScore, language) {
   const apiKey = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY;
   if (!apiKey) return { adjusted_score: baseScore, ai_used: false, ai_reason: null };
   try {
@@ -283,7 +283,7 @@ REASONS TO ADJUST DOWN: plan numbers contradict (e.g. $1M revenue but no pricing
 
 REASONS TO ADJUST UP: tight internal consistency across dimensions, ambitious but realistic projections, deep industry expertise inferable from the plan, strong ESG narrative aligned with the target segment.
 
-Reply ONLY with valid JSON: {"adjustment": number (between -0.10 and +0.10), "reason": "one-sentence explanation"}.`,
+Reply ONLY with valid JSON: {"adjustment": number (between -0.10 and +0.10), "reason": "one-sentence explanation"}.${language === 'es' ? ' Write "reason" in neutral Spanish (Spain and Latin America) with correct accents.' : ''}`,
       messages: [{ role: 'user', content: JSON.stringify(summary) }]
     });
     const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
@@ -330,7 +330,7 @@ async function scoreProject(project, team, opts = {}) {
   );
 
   const ai = useAi
-    ? await maybeAiAdjust(plan, project, team, components, baseScore)
+    ? await maybeAiAdjust(plan, project, team, components, baseScore, opts.language)
     : { adjusted_score: baseScore, ai_used: false, ai_reason: null };
 
   const finalScore = Math.round(ai.adjusted_score * 1000) / 1000;

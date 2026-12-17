@@ -98,12 +98,12 @@ color:var(--g500);margin-bottom:3px}
   <section id="t-dir">
     <div class="card">
       <h2>Buscador</h2>
-      <div class="sub">Combina filtros. Una busqueda sin resultados explica por que.</div>
+      <div class="sub">Combina filtros. Una búsqueda sin resultados explica por qué.</div>
       <div class="filters">
         <div><label for="f-buscar">Nombre, sector o especialidad</label><input id="f-buscar" type="text"></div>
         <div><label for="f-tip">Tipologia</label><select id="f-tip"><option value="">Todas</option></select></div>
         <div><label for="f-nat">Naturaleza</label><select id="f-nat"><option value="">Todas</option></select></div>
-        <div><label for="f-pais">Pais</label><input id="f-pais" type="text"></div>
+        <div><label for="f-pais">País</label><input id="f-pais" type="text"></div>
         <div><label for="f-est">Estado de ficha</label><select id="f-est"><option value="">Todos</option></select></div>
       </div>
       <button class="btn" id="buscar">Buscar</button>
@@ -128,7 +128,7 @@ color:var(--g500);margin-bottom:3px}
       <div class="filters">
         <div><label for="m-tags">Etiquetas tematicas (separadas por comas)</label><input id="m-tags" type="text" placeholder="cultura, educacion, patrimonio"></div>
         <div><label for="m-nat">Se busca</label><select id="m-nat"><option value="">Cualquiera</option></select></div>
-        <div><label for="m-pais">Pais</label><input id="m-pais" type="text" placeholder="Espana"></div>
+        <div><label for="m-pais">País</label><input id="m-pais" type="text" placeholder="Espana"></div>
       </div>
       <button class="btn" id="mBtn">Proponer candidatos</button>
     </div>
@@ -145,12 +145,12 @@ color:var(--g500);margin-bottom:3px}
         <div><label for="i-origen">Origen de los datos</label>
           <select id="i-origen">
             <option value="csv">Lista propia o facilitada por el interesado</option>
-            <option value="fuente_publica">Fuente publica (registro, camara, prensa)</option>
+            <option value="fuente_publica">Fuente publica (registro, cámara, prensa)</option>
           </select></div>
       </div>
-      <div class="ia-nota">Columnas reconocidas: nombre o razon social (obligatoria), tipo, pais,
-        especialidad, experiencia, localizacion, email, telefono, web, sector, tamano, notas.
-        Elegir "fuente publica" activa la base legal y la notificacion del art. 14 RGPD en cada ficha.</div>
+      <div class="ia-nota">Columnas reconocidas: nombre o razón social (obligatoria), tipo, país,
+        especialidad, experiencia, localizacion, email, teléfono, web, sector, tamano, notas.
+        Elegir "fuente publica" activa la base legal y la notificación del art. 14 RGPD en cada ficha.</div>
       <button class="btn" id="iBtn" style="margin-top:14px">Analizar fichero</button>
     </div>
     <div class="card"><div id="impOut"><div class="empty">Selecciona un fichero para empezar.</div></div></div>
@@ -160,7 +160,7 @@ color:var(--g500);margin-bottom:3px}
   <section id="t-ia" style="display:none">
     <div class="card">
       <h2>Asistente del directorio</h2>
-      <div class="sub">Asiste, propone y ordena. La decision y la validacion son siempre humanas.</div>
+      <div class="sub">Asiste, propone y ordena. La decision y la validación son siempre humanas.</div>
       <div class="chat" id="chat"></div>
       <div class="row">
         <textarea id="q" placeholder="Pregunta sobre el directorio de cv-105…"></textarea>
@@ -176,8 +176,8 @@ var P = location.pathname.split('/').filter(Boolean);
 var SLUG = (P[0] && /^(cv|vc)-\d+$/.test(P[0])) ? P[0] : 'cv-105';
 var API = '/' + SLUG + '/api/directorio';
 // EL PANEL GUARDA EL TOKEN CON EL SLUG EN LA CLAVE ('cv_cv-105_token'), para que
-// dos camaras abiertas en el mismo navegador no se pisen la sesion. Buscar
-// 'chamber_token' no encontraba nada y la pagina decia "sesion caducada" a
+// dos cámaras abiertas en el mismo navegador no se pisen la sesión. Buscar
+// 'chamber_token' no encontraba nada y la página decia "sesión caducada" a
 // alguien que acababa de entrar. Se deriva igual que en el panel, con la clave
 // antigua como respaldo.
 var TOKEN_KEY = 'cv_' + SLUG + '_token';
@@ -202,14 +202,14 @@ function cifraHtml(c){
 
 var META = null;
 if(!TOKEN){
-  parar('No hay sesion en este navegador. <a href="/'+SLUG+'/login">Inicia sesion</a> '+
+  parar('No hay sesión en este navegador. <a href="/'+SLUG+'/login">Inicia sesión</a> '+
         'y vuelve a abrir el Motor de Directorio.');
 } else api('/meta').then(function(r){
-  if(r.status===401){ return parar('Tu sesion ha caducado o no se encontro. '+
-    '<a href="/'+SLUG+'/login">Inicia sesion</a> y vuelve a abrir el Motor de Directorio.'); }
-  if(r.status===404){ return parar('Este modulo solo existe en la instancia de HISPANOTEC (cv-105).'); }
+  if(r.status===401){ return parar('Tu sesión ha caducado o no se encontro. '+
+    '<a href="/'+SLUG+'/login">Inicia sesión</a> y vuelve a abrir el Motor de Directorio.'); }
+  if(r.status===404){ return parar('Este módulo solo existe en la instancia de HISPANOTEC (cv-105).'); }
   if(r.status===403){
-    // El servidor ya ha dicho que no. La pagina no insiste ni deja las
+    // El servidor ya ha dicho que no. La página no insiste ni deja las
     // pestanas a medio cargar: dice quien puede entrar y a quien pedirlo.
     document.querySelector('.tabs').style.display='none';
     document.getElementById('t-dir').style.display='none';
@@ -226,19 +226,19 @@ if(!TOKEN){
   }
   META = r.j.data;
   var rolTxt = {consulta_basica:'Consulta basica — ficha resumida, sin presupuestos ni contacto directo.',
-                gestion:'Gestion — ficha completa, presupuestos y proxies, interacciones.',
+                gestión:'Gestión — ficha completa, presupuestos y proxies, interacciones.',
                 administracion:'Administracion — todo, mas importacion, integracion y registro de accesos.'};
   document.getElementById('rolBar').innerHTML =
     '<strong>Tu rol: '+esc(META.rol_usuario)+'.</strong> '+esc(rolTxt[META.rol_usuario]||'');
   fill('f-tip', META.tipologias); fill('f-nat', META.naturalezas); fill('f-est', META.estados_ficha);
   fill('m-nat', META.naturalezas);
   document.getElementById('iaNota').textContent = META.asistente.configurado
-    ? 'Asistente con modelo de lenguaje. Toda salida es una propuesta editable, nunca una accion consumada.'
+    ? 'Asistente con modelo de lenguaje. Toda salida es una propuesta editable, nunca una acción consumada.'
     : 'Sin modelo configurado en este despliegue: el asistente responde de forma extractiva sobre el directorio y lo indica. Nunca inventa.';
   buscar();
 });
 // Un "Cargando..." que no termina nunca es peor que un error: parece que la
-// pagina sigue trabajando. Si el arranque falla, se dice y se limpia todo.
+// página sigue trabajando. Si el arranque falla, se dice y se limpia todo.
 function parar(html){
   document.getElementById('rolBar').innerHTML = html;
   document.getElementById('dirOut').innerHTML = '<div class="empty">Sin acceso al directorio.</div>';
@@ -252,7 +252,7 @@ function fill(id, vals){
 
 function buscar(){
   var qs = [];
-  [['buscar','f-buscar'],['tipologia','f-tip'],['naturaleza','f-nat'],['pais','f-pais'],['estado','f-est']]
+  [['buscar','f-buscar'],['tipologia','f-tip'],['naturaleza','f-nat'],['país','f-país'],['estado','f-est']]
     .forEach(function(p){ var v=document.getElementById(p[1]).value.trim();
       if(v) qs.push(p[0]+'='+encodeURIComponent(v)); });
   document.getElementById('dirOut').innerHTML='<div class="empty">Buscando…</div>';
@@ -260,13 +260,13 @@ function buscar(){
     var d=r.j.data||[];
     if(!d.length){ document.getElementById('dirOut').innerHTML =
       '<div class="empty">'+esc(r.j.nota||'Sin resultados.')+'</div>'; return; }
-    var h='<table><thead><tr><th>Nombre</th><th>Tipologia</th><th>Naturaleza</th><th>Pais</th>'+
+    var h='<table><thead><tr><th>Nombre</th><th>Tipologia</th><th>Naturaleza</th><th>País</th>'+
           '<th>Especialidad</th><th>Ficha</th><th>Nivel</th></tr></thead><tbody>';
     d.forEach(function(e){
       h+='<tr><td><strong>'+esc(e.nombre)+'</strong></td>'+
          '<td><span class="pill '+(e.es_socio_formal?'socio':'prospecto')+'">'+esc(e.tipologia)+'</span></td>'+
          '<td>'+esc(String(e.naturaleza||'').replace(/_/g,' '))+'</td>'+
-         '<td>'+esc(e.pais||'—')+'</td><td>'+esc(e.especialidad||'—')+'</td>'+
+         '<td>'+esc(e.país||'—')+'</td><td>'+esc(e.especialidad||'—')+'</td>'+
          '<td><span class="pill '+(e.estado_ficha==='validada'?'val':'pend')+'">'+
              esc(String(e.estado_ficha||'').replace(/_/g,' '))+'</span></td>'+
          '<td><span class="pill n'+e.nivel_contacto+'">Nivel '+e.nivel_contacto+'</span></td></tr>';
@@ -293,15 +293,15 @@ function fundaciones(){
     (r.j.grupos||[]).forEach(function(g){
       if(!g.filas.length) return;
       h+='<div class="grp">'+esc(etiquetas[g.criterio]||g.criterio)+' — '+g.filas.length+'</div>';
-      h+='<table><thead><tr><th>Fundacion</th><th>Pais</th><th>Cifra</th><th>Fuente</th><th>Ejercicio</th></tr></thead><tbody>';
+      h+='<table><thead><tr><th>Fundacion</th><th>País</th><th>Cifra</th><th>Fuente</th><th>Ejercicio</th></tr></thead><tbody>';
       g.filas.forEach(function(f){
-        h+='<tr><td><strong>'+esc(f.nombre)+'</strong></td><td>'+esc(f.pais||'—')+'</td>'+
+        h+='<tr><td><strong>'+esc(f.nombre)+'</strong></td><td>'+esc(f.país||'—')+'</td>'+
            '<td>'+cifraHtml(f.cifra)+'</td>'+
            '<td>'+esc(f.cifra.fuente||'—')+'</td><td>'+esc(f.cifra.ejercicio||'—')+'</td></tr>';
       });
       h+='</tbody></table>';
     });
-    if(!h) h='<div class="empty">No hay fundaciones registradas todavia.</div>';
+    if(!h) h='<div class="empty">No hay fundaciones registradas todavía.</div>';
     document.getElementById('funOut').innerHTML=h;
   });
 }
@@ -340,7 +340,7 @@ function matching(){
   document.getElementById('matOut').innerHTML='<div class="empty">Puntuando…</div>';
   api('/matching',{method:'POST',body:JSON.stringify({
     etiquetas:tags, naturaleza_buscada:document.getElementById('m-nat').value||null,
-    pais:document.getElementById('m-pais').value.trim()||null })})
+    país:document.getElementById('m-país').value.trim()||null })})
   .then(function(r){
     if(r.status!==200){ document.getElementById('matOut').innerHTML=
       '<div class="aviso">'+esc(r.j.error||'No se pudo puntuar.')+'</div>'; return; }
@@ -376,7 +376,7 @@ function analizarFichero(){
     if(r.s!==200){ document.getElementById('impOut').innerHTML=
       '<div class="aviso"><strong>No se pudo analizar</strong>'+esc(r.j.error||'')+'</div>'; return; }
     var d=r.j.data, h='';
-    h+='<div class="aviso"><strong>Nada se ha escrito todavia</strong>'+esc(d.nota)+'</div>';
+    h+='<div class="aviso"><strong>Nada se ha escrito todavía</strong>'+esc(d.nota)+'</div>';
     if(d.aviso_art14) h+='<div class="aviso"><strong>Fuente publica — art. 14 RGPD</strong>'+esc(d.aviso_art14)+'</div>';
     h+='<p style="margin-bottom:12px"><strong>'+d.total_filas+'</strong> filas leidas · '+
        '<strong style="color:var(--green)">'+d.validas+'</strong> validas · '+
@@ -395,9 +395,9 @@ function analizarFichero(){
       h+='</tbody></table>';
     }
     if(d.validas){
-      h+='<div class="grp">Muestra de lo que se creara</div><table><thead><tr><th>Nombre</th><th>Naturaleza</th><th>Tipologia</th><th>Pais</th></tr></thead><tbody>';
+      h+='<div class="grp">Muestra de lo que se creara</div><table><thead><tr><th>Nombre</th><th>Naturaleza</th><th>Tipologia</th><th>País</th></tr></thead><tbody>';
       d.muestra.forEach(function(m){ h+='<tr><td>'+esc(m.nombre)+'</td><td>'+esc(m.naturaleza.replace(/_/g,' '))+
-        '</td><td>'+esc(m.tipologia)+'</td><td>'+esc(m.pais||'—')+'</td></tr>'; });
+        '</td><td>'+esc(m.tipologia)+'</td><td>'+esc(m.país||'—')+'</td></tr>'; });
       h+='</tbody></table>';
       h+='<button class="btn" id="confirmar" style="margin-top:14px">Confirmar e importar '+d.validas+' ficha(s)</button>';
     } else {

@@ -13,6 +13,9 @@ async function autoInitWorkspaceFromPlan(sequelize, chamberId, projectId, create
   );
   if (!proj) throw new Error('Project not found');
   if (!proj.plan_json) throw new Error('No plan to initialize from');
+  const [chLang] = await sequelize.query(`SELECT primary_language FROM chambers WHERE id = :c`,
+    { replacements: { c: chamberId }, type: QueryTypes.SELECT });
+  const es = !(chLang && chLang.primary_language === 'en');
 
   const [{ count }] = await sequelize.query(
     `SELECT COUNT(*) AS count FROM project_milestones
@@ -43,7 +46,7 @@ async function autoInitWorkspaceFromPlan(sequelize, chamberId, projectId, create
         {
           replacements: {
             c: chamberId, p: projectId,
-            t: m.milestone || `Milestone M${m.month || 0}`,
+            t: m.milestone || (es ? `Hito M${m.month || 0}` : `Milestone M${m.month || 0}`),
             d: m.deliverable || null, tm: m.month || null, b: budget
           },
           type: QueryTypes.SELECT
@@ -85,8 +88,9 @@ async function autoInitWorkspaceFromPlan(sequelize, chamberId, projectId, create
         {
           replacements: {
             c: chamberId, p: projectId,
-            t: `Kickoff: ${role.role_title || `Role ${i + 1}`}`,
-            d: `Onboarding for the ${role.role_title} role.\nResponsibilities: ${(role.responsibilities || []).join(', ')}`,
+            t: es ? `Arranque: ${role.role_title || `Perfil ${i + 1}`}` : `Kickoff: ${role.role_title || `Role ${i + 1}`}`,
+            d: es ? `Incorporación al perfil ${role.role_title}.\nResponsabilidades: ${(role.responsibilities || []).join(', ')}`
+                  : `Onboarding for the ${role.role_title} role.\nResponsibilities: ${(role.responsibilities || []).join(', ')}`,
             a: pm ? pm.member_id : null,
             cb: creator
           }

@@ -55,7 +55,7 @@ Generate a realistic, concise plan -- short and scannable, not exhaustive. team_
 
 const MODEL = 'claude-sonnet-4-6';
 
-function buildUserMessage({ vision, sector, countries, budget_tier, target_delivery_weeks, target_total_usd }) {
+function buildUserMessage({ vision, sector, countries, budget_tier, target_delivery_weeks, target_total_usd, language }) {
   const countryStr = Array.isArray(countries) ? countries.join(', ') : (countries || 'global');
   const tierMap = {
     small: '$50k-200k',
@@ -87,10 +87,12 @@ Sector: ${sector || 'general'}
 Countries: ${countryStr}
 Budget tier: ${budget_tier || 'medium'} (${tier})${hardTargets}
 
-Generate the structured business plan now.`;
+Generate the structured business plan now.${language === 'es' ? `
+
+LANGUAGE (mandatory): write EVERY human-readable string value in the JSON in neutral Spanish for Spain and Latin America, with correct accents (á, é, í, ó, ú, ñ) and ¿ ¡ where needed. This includes title, summaries, segments, phases, activities, pricing tier names and periods (e.g. "mensual"), role titles, responsibilities, skills, budget categories, milestones, deliverables, risks, mitigations and KPIs. Keep the JSON keys in English exactly as in the schema and keep "likelihood" as low|medium|high. Do not write any sentence in English.` : ''}`;
 }
 
-async function generatePlan({ vision, sector, countries, budget_tier, target_delivery_weeks, target_total_usd }) {
+async function generatePlan({ vision, sector, countries, budget_tier, target_delivery_weeks, target_total_usd, language }) {
   if (!process.env.ANTHROPIC_API_KEY && !process.env.CLAUDE_API_KEY) {
     throw new Error('ANTHROPIC_API_KEY not configured');
   }
@@ -104,7 +106,7 @@ async function generatePlan({ vision, sector, countries, budget_tier, target_del
       { type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }
     ],
     messages: [
-      { role: 'user', content: buildUserMessage({ vision, sector, countries, budget_tier, target_delivery_weeks, target_total_usd }) }
+      { role: 'user', content: buildUserMessage({ vision, sector, countries, budget_tier, target_delivery_weeks, target_total_usd, language }) }
     ]
   });
 

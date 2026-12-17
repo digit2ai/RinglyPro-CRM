@@ -14,6 +14,10 @@
 const express = require('express');
 const router = express.Router();
 
+// Camaras hispanas: todo mensaje del servidor sale en español (regla del
+// dueño, 2026-12-17). Va antes que cualquier ruta.
+router.use(require('./lib/es-messages').middleware);
+
 // Motor de Directorio Inteligente HISPANOTEC. El router se auto-limita a
 // cv-105 y devuelve 404 para cualquier otro slug, asi que montarlo aqui no
 // expone nada a las demas camaras. Va ARRIBA para que core.js no se lo trague.

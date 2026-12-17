@@ -1480,7 +1480,7 @@ router.post('/members/:id/verify-trust', authMiddleware, async (req, res) => {
     const verifier = require('./lib/trust-verifier');
     // Default to AI on; allow caller to skip via ?ai=0 for fast/cheap re-runs.
     const useAi = !(req.query.ai === '0' || req.body && req.body.useAi === false);
-    const result = await verifier.verifyMember(m, activity, { useAi });
+    const result = await verifier.verifyMember(m, activity, { useAi, language: (req.chamber && req.chamber.primary_language) === 'en' ? 'en' : 'es' });
 
     // Persist to DB.
     await sequelize.query(

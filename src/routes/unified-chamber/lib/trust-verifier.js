@@ -241,7 +241,7 @@ function scoreActivity(member, evidence) {
 
 // ----- optional AI synthesis pass -----
 
-async function maybeAiAdjust(member, evidence, components, baseScore) {
+async function maybeAiAdjust(member, evidence, components, baseScore, language) {
   const apiKey = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY;
   if (!apiKey) return { adjusted_score: baseScore, ai_used: false, ai_reason: null };
   try {
@@ -287,7 +287,7 @@ REASONS TO ADJUST DOWN: parked / placeholder website, company search hits are un
 
 REASONS TO ADJUST UP: strong cohesion across signals, well-known company in search results, registration ID format matches the country pattern, corporate email matches website domain, deep tenure with sustained platform activity.
 
-Reply ONLY with valid JSON: {"adjustment": number (between -0.10 and +0.10), "reason": "one-sentence explanation"}.`,
+Reply ONLY with valid JSON: {"adjustment": number (between -0.10 and +0.10), "reason": "one-sentence explanation"}.${language === 'es' ? ' Write "reason" in neutral Spanish (Spain and Latin America) with correct accents.' : ''}`,
       messages: [{ role: 'user', content: JSON.stringify(summary) }]
     });
     const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
@@ -344,7 +344,7 @@ async function verifyMember(member, activityCounts = {}, opts = {}) {
 
   // 4. Optional AI adjustment (Claude reviews the whole picture)
   const aiResult = useAi
-    ? await maybeAiAdjust(member, evidence, components, baseScore)
+    ? await maybeAiAdjust(member, evidence, components, baseScore, opts.language)
     : { adjusted_score: baseScore, ai_used: false, ai_reason: null };
 
   return {

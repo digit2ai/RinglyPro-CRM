@@ -40,6 +40,7 @@ function ok(name, cond, extra) {
 // 36 y un riesgo sin mitigacion.
 // ---------------------------------------------------------------------------
 let GEN_CALLS = 0;
+let FAKE_ENGLISH = false; let LAST_LANG = null; // la IA "responde en ingles"
 function fakePlan(tag) {
   return {
     title: 'Puente de talento ' + tag,
@@ -62,7 +63,13 @@ function fakePlan(tag) {
 const realGen = require('../chamber-template/lib/plan-generator');
 const genPath = require.resolve('../chamber-template/lib/plan-generator');
 require.cache[genPath].exports = Object.assign({}, realGen, {
-  generatePlan: async () => { GEN_CALLS++; return { plan: fakePlan(String(GEN_CALLS)), usage: { input_tokens: 0, output_tokens: 0 } }; },
+  generatePlan: async (args) => {
+    GEN_CALLS++; LAST_LANG = args.language;
+    if (FAKE_ENGLISH) return { usage: {}, plan: { title: 'Talent bridge for the automotive sector', executive_summary: 'We will build a training program for young technicians and the workshops that need them.',
+      team_roles_required: [{ role_title: 'Training lead for the program', responsibilities: ['Design the curriculum and the schedule'], required_skills: ['training'] }],
+      timeline_milestones: [{ month: 1, milestone: 'Launch of the pilot', deliverable: 'The first cohort starts the program' }], risks: [{ risk: 'Low demand from the workshops', likelihood: 'low', mitigation: 'Sign the agreements with the workshops first' }] } };
+    return { plan: fakePlan(String(GEN_CALLS)), usage: { input_tokens: 0, output_tokens: 0 } };
+  },
 });
 
 const rules = require('../src/routes/unified-chamber/lib/p2b-rules');
@@ -211,6 +218,16 @@ async function main() {
       sectors: ['educacion'], countries: ['Spain'], budget_tier: 'small', ficha: { project_type: 'social' } });
     ok('borrador social: sin modelo de ingresos ni TAM', j.success && !j.data.plan_json.revenue_model && j.data.plan_json.problem_market.tam_usd === undefined);
     const socialId = j.data.project_id;
+    ok('idioma: el generador recibe "es" en una cámara hispana', LAST_LANG === 'es');
+    FAKE_ENGLISH = true;
+    const callsBefore = GEN_CALLS;
+    const [{ n: nBefore }] = await q(`SELECT COUNT(*)::int AS n FROM projects WHERE chamber_id = :c`);
+    [s, j] = await call('promotor', 'POST', '/projects/draft', { vision: 'Un plan cualquiera con suficiente texto para pasar la longitud mínima exigida.', sectors: ['educacion'], countries: ['Spain'], budget_tier: 'small' });
+    FAKE_ENGLISH = false;
+    const [{ n: nAfter }] = await q(`SELECT COUNT(*)::int AS n FROM projects WHERE chamber_id = :c`);
+    ok('idioma: un plan en inglés se reintenta una vez y no se guarda', s === 502 && j.code === 'plan_no_en_espanol' && GEN_CALLS === callsBefore + 2 && nAfter === nBefore, s + ' ' + JSON.stringify(j));
+    [s, j] = await call('outsider', 'GET', '/projects/999999999');
+    ok('idioma: los errores del servidor salen en español', s === 404 && /Proyecto no encontrado/.test(j.error));
 
     // ---------------- editar: el titulo y el resumen deben llegar a la lista (fallo P0)
     const edited = JSON.parse(JSON.stringify(plan0));

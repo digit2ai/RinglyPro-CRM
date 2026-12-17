@@ -190,6 +190,25 @@ function shapeGeneratedPlan(plan, ficha, sectorsArr) {
   return rules.recalcPlan(plan).plan;
 }
 
+function chamberLanguage(req) { return (req.chamber && req.chamber.primary_language) === 'en' ? 'en' : 'es'; }
+
+// Genera el plan en el idioma de la camara. En una camara hispana, si la IA
+// devuelve el plan en ingles se repite una vez; si sigue en ingles, no se
+// guarda y se dice (nunca se entrega un plan en ingles a un socio hispano).
+async function generateInLanguage(req, args) {
+  const language = chamberLanguage(req);
+  let out = await planGenerator.generatePlan({ ...args, language });
+  if (language !== 'es') return out;
+  if (rules.englishShare(out.plan).share > 0.2) {
+    out = await planGenerator.generatePlan({ ...args, language,
+      vision: args.vision + '\n\n(IMPORTANTE: responde con todo el texto en español.)'.slice(0, 1500 + 60) });
+    if (rules.englishShare(out.plan).share > 0.2) {
+      const e = new Error('plan_not_spanish'); e.code = 'PLAN_NOT_SPANISH'; throw e;
+    }
+  }
+  return out;
+}
+
 function plannerSectorText(sectorsArr, ficha) {
   const base = sectorsArr.length ? sectorsArr.join(', ') : 'general';
   const t = rules.projectType(ficha);
@@ -423,7 +442,7 @@ router.post('/draft', authMiddleware, async (req, res) => {
     const visibility = rules.normalizeVisibility(req.body.visibility, 'members_summary');
 
     require('../../config/anthropic-flags').assertAnthropic('camaravirtual'); // soft switch (chamber only; plan-generator is shared)
-    const { plan: generated, usage } = await planGenerator.generatePlan({
+    const { plan: generated, usage } = await generateInLanguage(req, {
       vision: vision.trim(), sector: plannerSectorText(sectorsArr, ficha), countries, budget_tier
     });
     require('./lib/scoring').capRoleTargets(generated);
@@ -478,6 +497,10 @@ router.post('/draft', authMiddleware, async (req, res) => {
 // Errores del modelo en palabras del socio, no el cuerpo crudo de la API.
 function aiError(res, err, tag) {
   console.error(tag, err.message);
+  if (err.code === 'PLAN_NOT_SPANISH') {
+    return res.status(502).json({ success: false, code: 'plan_no_en_espanol',
+      error: 'La IA devolvió el plan en otro idioma. No se ha guardado. Vuelve a intentarlo.' });
+  }
   if (err.code === 'ANTHROPIC_DISABLED') {
     return res.status(503).json({ success: false, code: 'ai_disabled',
       error: 'La generación de planes con IA está pausada en esta plataforma. Inténtalo más tarde o avisa al administrador.' });
@@ -542,7 +565,7 @@ router.post('/:id/regenerate', authMiddleware, async (req, res) => {
     const ficha = rules.cleanFicha(project.ficha);
 
     require('../../config/anthropic-flags').assertAnthropic('camaravirtual');
-    const { plan: generated, usage } = await planGenerator.generatePlan({
+    const { plan: generated, usage } = await generateInLanguage(req, {
       vision, sector: plannerSectorText(sectorsArr, ficha),
       countries: origen.countries || project.countries || [], budget_tier: origen.budget_tier || null
     });
@@ -1186,7 +1209,7 @@ router.post('/:id/publish', authMiddleware, async (req, res) => {
     // the proposer can click "Recompute (AI)" later for the cohesion lift.
     try {
       const irsScorer = require('./lib/project-irs-scorer');
-      const irsResult = await irsScorer.scoreProject(updated, [], { useAi: false });
+      const irsResult = await irsScorer.scoreProject(updated, [], { useAi: false, language: chamberLanguage(req) });
       await sequelize.query(
         `UPDATE projects SET irs_score = :s, irs_components = :comp::jsonb,
                              irs_evidence = :ev::jsonb, irs_grade = :g, irs_computed_at = NOW()
@@ -1830,8 +1853,10 @@ router.post('/:id/book-final-meeting', authMiddleware, async (req, res) => {
     const planTitle = (proj.plan_json && proj.plan_json.title) || proj.title;
     const icsBody = ical.buildICal({
       uid, startsAt: proposed, durationMinutes: duration,
-      summary: `Final Review -- ${planTitle}`,
-      description: `Final review and digital sign-off of the business plan for "${planTitle}".\n\nVideo link: ${videoLink}`,
+      summary: chamberLanguage(req) === 'es' ? `Revisión final -- ${planTitle}` : `Final Review -- ${planTitle}`,
+      description: chamberLanguage(req) === 'es'
+        ? `Revisión final y firma digital del plan de negocio de "${planTitle}".\n\nEnlace de vídeo: ${videoLink}`
+        : `Final review and digital sign-off of the business plan for "${planTitle}".\n\nVideo link: ${videoLink}`,
       location: videoLink,
       organizerEmail: 'noreply@camaravirtual.app',
       organizerName: 'CamaraVirtual.app',
@@ -1862,15 +1887,25 @@ router.post('/:id/book-final-meeting', authMiddleware, async (req, res) => {
     // invite in their in-platform Inbox with the meeting details + the
     // proposer's optional note. Each DM creates/updates the chamber_conversation
     // pair so threading works for follow-up replies.
-    const meetingWhen = proposed.toLocaleString('en-US', {
+    const esLang = chamberLanguage(req) === 'es';
+    const meetingWhen = proposed.toLocaleString(esLang ? 'es-ES' : 'en-US', {
       weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
       hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
     });
-    let dmBody = `Final Review meeting scheduled for "${planTitle}"\n\n`;
-    dmBody += `When: ${meetingWhen} (${duration} min)\n`;
-    dmBody += `Video: ${videoLink}\n`;
-    if (ownerNote) dmBody += `\n${ownerNote}\n`;
-    dmBody += `\nThis meeting was scheduled by the project owner. Please confirm your availability or reply with conflicts.`;
+    let dmBody;
+    if (esLang) {
+      dmBody = `Reunión de revisión final programada para "${planTitle}"\n\n`;
+      dmBody += `Cuándo: ${meetingWhen} (${duration} min)\n`;
+      dmBody += `Vídeo: ${videoLink}\n`;
+      if (ownerNote) dmBody += `\n${ownerNote}\n`;
+      dmBody += `\nLa programó el promotor del proyecto. Confirma tu disponibilidad o responde si tienes otro compromiso.`;
+    } else {
+      dmBody = `Final Review meeting scheduled for "${planTitle}"\n\n`;
+      dmBody += `When: ${meetingWhen} (${duration} min)\n`;
+      dmBody += `Video: ${videoLink}\n`;
+      if (ownerNote) dmBody += `\n${ownerNote}\n`;
+      dmBody += `\nThis meeting was scheduled by the project owner. Please confirm your availability or reply with conflicts.`;
+    }
 
     const proposerId = proj.proposer_member_id;
     let dmsSent = 0;
@@ -1973,8 +2008,10 @@ router.get('/:id/meetings/:mid/ics', async (req, res) => {
       uid: meeting.ical_event_uid,
       startsAt: new Date(meeting.scheduled_at),
       durationMinutes: meeting.duration_minutes,
-      summary: `Final Review -- ${planTitle}`,
-      description: `Final review and digital sign-off of the business plan.\n\nVideo link: ${meeting.video_link}`,
+      summary: chamberLanguage(req) === 'es' ? `Revisión final -- ${planTitle}` : `Final Review -- ${planTitle}`,
+      description: chamberLanguage(req) === 'es'
+        ? `Revisión final y firma digital del plan de negocio.\n\nEnlace de vídeo: ${meeting.video_link}`
+        : `Final review and digital sign-off of the business plan.\n\nVideo link: ${meeting.video_link}`,
       location: meeting.video_link,
       organizerEmail: 'noreply@camaravirtual.app',
       organizerName: 'CamaraVirtual.app',
@@ -2193,7 +2230,9 @@ router.post('/:id/amend-plan', authMiddleware, async (req, res) => {
         {
           replacements: {
             c: req.chamber_id, p: req.params.id, m: req.member.id,
-            b: '[SYSTEM] Plan amended. All previous signatures invalidated. All participants must re-sign.\n\nReason: ' + (reason || '(no reason provided)')
+            b: chamberLanguage(req) === 'es'
+              ? '[SISTEMA] Plan enmendado. Las firmas anteriores quedan anuladas y todo el equipo debe volver a firmar.\n\nMotivo: ' + (reason || '(sin motivo)')
+              : '[SYSTEM] Plan amended. All previous signatures invalidated. All participants must re-sign.\n\nReason: ' + (reason || '(no reason provided)')
           }
         }
       );
@@ -2400,7 +2439,7 @@ router.post('/:id/compute-irs', authMiddleware, async (req, res) => {
     const useAi = explicitAi === false ? false : allowAi;
 
     const scorer = require('./lib/project-irs-scorer');
-    const result = await scorer.scoreProject(proj, teamRows, { useAi });
+    const result = await scorer.scoreProject(proj, teamRows, { useAi, language: chamberLanguage(req) });
 
     await sequelize.query(
       `UPDATE projects
