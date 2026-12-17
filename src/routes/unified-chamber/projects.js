@@ -15,8 +15,187 @@ const { autoInitWorkspaceFromPlan } = require('./lib/workspace-init');
 const planGenerator = require('../../../chamber-template/lib/plan-generator');
 const ical = require('../../../chamber-template/lib/ical');
 
+const rules = require('./lib/p2b-rules');
+
 const router = express.Router();
 const LIFECYCLE_PHASES = ['proposal', 'analysis', 'team', 'resources', 'execution', 'completed'];
+const ADMIN_LEVELS = ['superadmin', 'admin_global', 'admin_regional'];
+const MAX_REGENERATIONS = 3;
+
+// ---------------------------------------------------------------------
+// Esquema adicional (idempotente, una vez por proceso). La ficha vive en su
+// propia columna: es una declaracion del promotor, no contenido del plan, asi
+// que editarla no cambia el hash que firma el equipo.
+// ---------------------------------------------------------------------
+let schemaReady = null;
+function ensureSchema() {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      // Se mira antes de alterar: un ALTER aunque no haga nada toma un
+      // bloqueo exclusivo sobre projects y haria cola tras cualquier consulta larga.
+      const want = { ficha: 'JSONB', admin_validated_at: 'TIMESTAMPTZ', admin_validated_by: 'INTEGER', admin_validation_note: 'TEXT' };
+      const have = await sequelize.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = 'projects' AND column_name IN (:cols)`,
+        { replacements: { cols: Object.keys(want) }, type: QueryTypes.SELECT }
+      );
+      const present = new Set(have.map(r => r.column_name));
+      for (const [col, type] of Object.entries(want)) {
+        if (!present.has(col)) await sequelize.query(`ALTER TABLE projects ADD COLUMN IF NOT EXISTS ${col} ${type}`);
+      }
+    })().catch(e => { schemaReady = null; throw e; });
+  }
+  return schemaReady;
+}
+router.use((req, res, next) => { ensureSchema().then(() => next(), next); });
+
+// Reglas de la camara (theme_config): ficha obligatoria y validacion por la
+// administracion antes de firmar. HISPANOTEC (cv-105) las tiene por defecto.
+async function chamberRules(chamberId) {
+  const [ch] = await sequelize.query(
+    `SELECT slug, theme_config FROM chambers WHERE id = :c`,
+    { replacements: { c: chamberId }, type: QueryTypes.SELECT }
+  );
+  const tc = (ch && ch.theme_config) || {};
+  const isHispanotec = ch && ch.slug === 'cv-105';
+  return {
+    requireFicha: tc.p2b_ficha !== undefined ? !!tc.p2b_ficha : !!isHispanotec,
+    requireAdminValidation: tc.require_admin_validation !== undefined ? !!tc.require_admin_validation : !!isHispanotec,
+  };
+}
+
+async function viewerContext(req, project) {
+  const [m] = await sequelize.query(
+    `SELECT access_level FROM members WHERE chamber_id = :c AND id = :m`,
+    { replacements: { c: req.chamber_id, m: req.member.id }, type: QueryTypes.SELECT }
+  );
+  const lvl = m && m.access_level;
+  const [pm] = await sequelize.query(
+    `SELECT 1 FROM project_members WHERE chamber_id = :c AND project_id = :p AND member_id = :m`,
+    { replacements: { c: req.chamber_id, p: project.id, m: req.member.id }, type: QueryTypes.SELECT }
+  );
+  const [inv] = await sequelize.query(
+    // Solo cuenta una invitacion emitida por otra persona (promotor o camara).
+    // Una auto-candidatura no abre un proyecto oculto.
+    `SELECT 1 FROM project_invitations WHERE chamber_id = :c AND project_id = :p AND member_id = :m
+       AND invited_by_member_id IS NOT NULL AND invited_by_member_id <> :m AND status IN ('pending', 'accepted')`,
+    { replacements: { c: req.chamber_id, p: project.id, m: req.member.id }, type: QueryTypes.SELECT }
+  );
+  return {
+    isSuperadmin: lvl === 'superadmin',
+    isAdmin: ADMIN_LEVELS.includes(lvl),
+    isProposer: project.proposer_member_id === req.member.id,
+    isParticipant: !!pm,
+    isInvited: !!inv,
+  };
+}
+
+async function fillStatusOf(chamberId, project) {
+  const members = await sequelize.query(
+    `SELECT pm.role_index, pm.member_id, m.first_name, m.last_name
+     FROM project_members pm JOIN members m ON m.id = pm.member_id
+     WHERE pm.chamber_id = :c AND pm.project_id = :p`,
+    { replacements: { c: chamberId, p: project.id }, type: QueryTypes.SELECT }
+  );
+  const roles = (project.plan_json && project.plan_json.team_roles_required) || [];
+  return roles.map((role, idx) => {
+    const filled = members.filter(pm => pm.role_index === idx);
+    return {
+      role_index: idx, role_title: role.role_title, must_have: !!role.must_have,
+      filled_count: filled.length,
+      filled_by: filled.map(f => ({ member_id: f.member_id, name: `${f.first_name} ${f.last_name}` })),
+    };
+  });
+}
+
+async function readinessOf(chamberId, project) {
+  const cr = await chamberRules(chamberId);
+  const fillStatus = await fillStatusOf(chamberId, project);
+  let meetingHeld = false;
+  try {
+    const [mt] = await sequelize.query(
+      `SELECT 1 FROM project_meetings WHERE chamber_id = :c AND project_id = :p AND scheduled_at < NOW() LIMIT 1`,
+      { replacements: { c: chamberId, p: project.id }, type: QueryTypes.SELECT }
+    );
+    meetingHeld = !!mt;
+  } catch (_) { /* tabla de reuniones ausente: se informa como no celebrada */ }
+  return rules.readiness(project, {
+    fillStatus, requireFicha: cr.requireFicha,
+    requireAdminValidation: cr.requireAdminValidation,
+    adminValidatedAt: project.admin_validated_at, meetingHeld,
+  });
+}
+
+// Un cambio en el plan o en la ficha despues de validar anula la validacion:
+// la camara valido otra cosa.
+async function clearValidation(chamberId, project, memberId, what) {
+  if (!project.admin_validated_at) return false;
+  await sequelize.query(
+    `UPDATE projects SET admin_validated_at = NULL, admin_validated_by = NULL,
+            admin_validation_note = :n WHERE chamber_id = :c AND id = :id`,
+    { replacements: { c: chamberId, id: project.id, n: `Validación retirada automáticamente: ${what} cambió después de validarse.` } }
+  );
+  try {
+    await sequelize.query(
+      `INSERT INTO project_messages (chamber_id, project_id, member_id, body, created_at) VALUES (:c, :p, :m, :b, NOW())`,
+      { replacements: { c: chamberId, p: project.id, m: memberId, b: `[SISTEMA] ${what} cambió después de la validación de la cámara. Hay que volver a validarlo.` } }
+    );
+  } catch (_) { /* sin tabla de mensajes */ }
+  return true;
+}
+
+// Durante la convocatoria hay invitaciones y miembros apuntando a perfiles por
+// su posicion. Borrar o reordenar esos perfiles los dejaria apuntando a otro.
+async function roleChangeProblem(chamberId, project, newPlan) {
+  const used = await sequelize.query(
+    `SELECT DISTINCT role_index FROM project_invitations WHERE chamber_id = :c AND project_id = :p AND role_index IS NOT NULL
+     UNION SELECT DISTINCT role_index FROM project_members WHERE chamber_id = :c AND project_id = :p AND role_index IS NOT NULL`,
+    { replacements: { c: chamberId, p: project.id }, type: QueryTypes.SELECT }
+  );
+  const oldRoles = (project.plan_json && project.plan_json.team_roles_required) || [];
+  const newRoles = (newPlan && newPlan.team_roles_required) || [];
+  const norm = t => String(t || '').trim().toLowerCase();
+  for (const { role_index: ri } of used) {
+    if (ri >= newRoles.length) return `El perfil "${(oldRoles[ri] || {}).role_title || ri + 1}" tiene invitaciones o miembros: no se puede borrar.`;
+    const oldT = norm((oldRoles[ri] || {}).role_title), newT = norm(newRoles[ri].role_title);
+    if (oldT && oldT !== newT && newRoles.some((r, j) => j !== ri && norm(r.role_title) === oldT)) {
+      return `El perfil "${(oldRoles[ri] || {}).role_title}" tiene invitaciones o miembros: no se puede cambiar de posición.`;
+    }
+  }
+  return null;
+}
+
+async function snapshotPlan(chamberId, project, memberId, reason) {
+  const h = crypto.createHash('sha256').update(JSON.stringify(project.plan_json || {})).digest('hex');
+  await sequelize.query(
+    `INSERT INTO project_plan_versions
+     (chamber_id, project_id, plan_json, plan_version_hash, created_by_member_id, amendment_reason, created_at)
+     VALUES (:c, :p, :pj, :h, :m, :r, NOW())`,
+    { replacements: { c: chamberId, p: project.id, pj: JSON.stringify(project.plan_json || {}), h, m: memberId, r: reason } }
+  );
+}
+
+// Lo que la IA no puede decidir por el promotor: el tipo de proyecto quita
+// mercado e ingresos a los proyectos que no son empresariales, y los perfiles
+// no reciben sectores que el promotor no eligio.
+function shapeGeneratedPlan(plan, ficha, sectorsArr) {
+  if (!plan || typeof plan !== 'object') return plan;
+  if (sectorsArr && sectorsArr.length) plan.sectors = sectorsArr;
+  rules.constrainRoleSectors(plan, sectorsArr);
+  if (!rules.isBusiness(ficha)) {
+    delete plan.revenue_model;
+    if (plan.problem_market) { delete plan.problem_market.tam_usd; delete plan.problem_market.sam_usd; delete plan.problem_market.som_usd; }
+  } else if (plan.problem_market) {
+    plan.problem_market.basis = 'Estimación de la IA a partir de la visión. No cita fuentes: el promotor debe confirmarla o sustituirla.';
+  }
+  return rules.recalcPlan(plan).plan;
+}
+
+function plannerSectorText(sectorsArr, ficha) {
+  const base = sectorsArr.length ? sectorsArr.join(', ') : 'general';
+  const t = rules.projectType(ficha);
+  if (t === 'empresarial') return base;
+  return `${base}. Tipo de proyecto: ${rules.PROJECT_TYPES[t].label} (sin ánimo de lucro: no incluyas tamaño de mercado ni modelo de ingresos).`;
+}
 
 // ---------------------------------------------------------------------
 // Project invite "magic link" tokens (stateless, signed JWT -- no table).
@@ -70,10 +249,26 @@ router.get('/', authMiddleware, async (req, res) => {
     }
 
     const sa = await isSuperadmin(req.member.id, req.chamber_id);
+    const [viewerRow] = await sequelize.query(
+      `SELECT access_level FROM members WHERE chamber_id = :c AND id = :m`,
+      { replacements: { c: req.chamber_id, m: req.member.id }, type: QueryTypes.SELECT }
+    );
+    const viewerIsAdmin = !!(viewerRow && ADMIN_LEVELS.includes(viewerRow.access_level));
+    replacements.viewer_is_admin = viewerIsAdmin;
 
     conditions.push(`(
       p.visibility != 'archived'
       AND (p.plan_status NOT IN ('draft') OR p.proposer_member_id = :current_member_id)
+    )`);
+    // Visibilidad elegida por el promotor: "solo invitados" y "reservado" no
+    // aparecen en la lista de quien no es del proyecto.
+    conditions.push(`(
+      p.visibility NOT IN ('invited_only', 'reserved')
+      OR :viewer_is_admin
+      OR p.proposer_member_id = :current_member_id
+      OR EXISTS (SELECT 1 FROM project_members pmv WHERE pmv.chamber_id = :c AND pmv.project_id = p.id AND pmv.member_id = :current_member_id)
+      OR EXISTS (SELECT 1 FROM project_invitations iv WHERE iv.chamber_id = :c AND iv.project_id = p.id AND iv.member_id = :current_member_id
+                 AND iv.invited_by_member_id IS NOT NULL AND iv.invited_by_member_id <> :current_member_id AND iv.status IN ('pending', 'accepted'))
     )`);
 
     const where = 'WHERE ' + conditions.join(' AND ');
@@ -101,7 +296,9 @@ router.get('/', authMiddleware, async (req, res) => {
               m.first_name || ' ' || m.last_name AS proposer_name,
               (p.proposer_member_id = :current_member_id) AS is_mine,
               EXISTS (SELECT 1 FROM project_members pm2 WHERE pm2.chamber_id = :c AND pm2.project_id = p.id AND pm2.member_id = :current_member_id) AS is_participant,
-              EXISTS (SELECT 1 FROM project_invitations i2 WHERE i2.chamber_id = :c AND i2.project_id = p.id AND i2.member_id = :current_member_id) AS has_invite
+              EXISTS (SELECT 1 FROM project_invitations i2 WHERE i2.chamber_id = :c AND i2.project_id = p.id AND i2.member_id = :current_member_id) AS has_invite,
+              EXISTS (SELECT 1 FROM project_invitations i3 WHERE i3.chamber_id = :c AND i3.project_id = p.id AND i3.member_id = :current_member_id
+                      AND i3.invited_by_member_id IS NOT NULL AND i3.invited_by_member_id <> :current_member_id AND i3.status IN ('pending', 'accepted')) AS has_issued_invite
        FROM projects p LEFT JOIN members m ON m.id = p.proposer_member_id ${where}
        ORDER BY p.created_at DESC LIMIT :limit OFFSET :offset`,
       { replacements: { ...replacements, limit: parseInt(limit), offset }, type: QueryTypes.SELECT }
@@ -117,11 +314,21 @@ router.get('/', authMiddleware, async (req, res) => {
       viewerProfile = vp;
     }
 
-    const enriched = projects.map(p => {
+    const enriched = projects.map(p0 => {
+      const level = rules.accessLevel(p0, {
+        isProposer: p0.is_mine, isParticipant: p0.is_participant, isInvited: p0.has_issued_invite, isAdmin: viewerIsAdmin || sa,
+      });
+      const fullPlan = p0.plan_json;
+      // Un socio con acceso de resumen no recibe presupuesto, plazos, Monte
+      // Carlo ni puntajes: solo lo que lleva summaryView.
+      const p = level === 'summary'
+        ? { ...rules.summaryView(p0), is_mine: p0.is_mine, is_participant: p0.is_participant, has_invite: p0.has_invite }
+        : { ...p0 };
       const isStub = (p.visibility === 'participants_only' && p.plan_json === null && !sa);
+      const planForMatch = fullPlan;
       let matched_roles = null;
-      if (scope === 'open_rfq' && viewerProfile && p.plan_json && Array.isArray(p.plan_json.team_roles_required)) {
-        matched_roles = p.plan_json.team_roles_required
+      if (scope === 'open_rfq' && viewerProfile && planForMatch && Array.isArray(planForMatch.team_roles_required)) {
+        matched_roles = planForMatch.team_roles_required
           .map((role, idx) => ({
             role_index: idx,
             role_title: role.role_title,
@@ -207,59 +414,157 @@ router.post('/draft', authMiddleware, async (req, res) => {
       .map(x => String(x || '').trim()).filter(Boolean).slice(0, 10);
     const sector = sectorsArr[0] || null;
     if (!vision || vision.trim().length < 50) {
-      return res.status(400).json({ success: false, error: 'vision must be at least 50 chars' });
+      return res.status(400).json({ success: false, error: 'La visión debe tener al menos 50 caracteres.' });
     }
     if (vision.length > 1500) {
-      return res.status(400).json({ success: false, error: 'vision must be under 1500 chars' });
+      return res.status(400).json({ success: false, error: 'La visión debe tener menos de 1500 caracteres.' });
     }
+    const ficha = rules.cleanFicha(req.body.ficha);
+    const visibility = rules.normalizeVisibility(req.body.visibility, 'members_summary');
 
     require('../../config/anthropic-flags').assertAnthropic('camaravirtual'); // soft switch (chamber only; plan-generator is shared)
-    const { plan, usage } = await planGenerator.generatePlan({
-      vision: vision.trim(), sector: sectorsArr.length ? sectorsArr.join(', ') : sector, countries, budget_tier
+    const { plan: generated, usage } = await planGenerator.generatePlan({
+      vision: vision.trim(), sector: plannerSectorText(sectorsArr, ficha), countries, budget_tier
     });
-    if (plan && typeof plan === 'object' && sectorsArr.length) plan.sectors = sectorsArr;
-    require('./lib/scoring').capRoleTargets(plan);
+    require('./lib/scoring').capRoleTargets(generated);
+    const plan = shapeGeneratedPlan(generated, ficha, sectorsArr);
+    // La vision original se guarda tal cual: el promotor puede volver a ella,
+    // editarla y regenerar el plan (maximo 3 veces).
+    plan.__origen = {
+      vision: vision.trim(), sectors: sectorsArr,
+      countries: Array.isArray(countries) ? countries : [], budget_tier: budget_tier || null,
+      created_at: new Date().toISOString(),
+    };
+    plan.__regeneraciones = 0;
 
     const countriesArray = Array.isArray(countries) ? countries : [];
     const countriesSql = countriesArray.length > 0
       ? `ARRAY[${countriesArray.map((_, i) => `:cc${i}`).join(',')}]::TEXT[]`
       : "ARRAY[]::TEXT[]";
     const cr = {}; countriesArray.forEach((c, i) => { cr[`cc${i}`] = c; });
+    const cols = rules.columnsFromPlan(plan);
 
     const result = await sequelize.query(
       `INSERT INTO projects
        (chamber_id, title, description, sector, countries, plan_json, plan_status, visibility,
-        status, proposer_member_id, created_at, updated_at)
+        status, proposer_member_id, ficha, created_at, updated_at)
        VALUES (:c, :title, :description, :sector, ${countriesSql},
-               :plan_json, 'draft', 'public_plan', 'proposal', :proposer, NOW(), NOW())
+               :plan_json, 'draft', :visibility, 'proposal', :proposer, :ficha::jsonb, NOW(), NOW())
        RETURNING *`,
       {
         replacements: {
           c: req.chamber_id,
-          title: plan.title || 'Untitled P2B Project',
-          description: plan.executive_summary || '',
+          title: cols.title || 'Proyecto sin título',
+          description: cols.description || '',
           sector: sector || null,
           plan_json: JSON.stringify(plan),
+          visibility,
           proposer: req.member.id,
+          ficha: JSON.stringify(ficha),
           ...cr
         },
         type: QueryTypes.SELECT
       }
     );
-    return res.status(201).json({ success: true, data: { project_id: result[0].id, plan_json: plan, usage } });
+    return res.status(201).json({ success: true, data: {
+      project_id: result[0].id, plan_json: plan, ficha, visibility, usage,
+      coherence: rules.coherence(plan, ficha),
+    } });
   } catch (err) {
-    console.error('[unified plan-draft]', err.message);
-    // The model account being out of credit is an operator problem, not the
-    // member's: say so in plain words instead of showing the raw API body.
-    if (err.code === 'ANTHROPIC_DISABLED') {
-      return res.status(503).json({ success: false, code: 'ai_disabled',
-        error: 'La generación de planes con IA está pausada en esta plataforma. Inténtalo más tarde o avisa al administrador.' });
+    return aiError(res, err, '[unified plan-draft]');
+  }
+});
+
+// Errores del modelo en palabras del socio, no el cuerpo crudo de la API.
+function aiError(res, err, tag) {
+  console.error(tag, err.message);
+  if (err.code === 'ANTHROPIC_DISABLED') {
+    return res.status(503).json({ success: false, code: 'ai_disabled',
+      error: 'La generación de planes con IA está pausada en esta plataforma. Inténtalo más tarde o avisa al administrador.' });
+  }
+  if (/credit balance is too low|billing/i.test(String(err.message))) {
+    return res.status(503).json({ success: false, code: 'ai_credit_exhausted',
+      error: 'El asistente de IA no está disponible en este momento (la cuenta de IA de la plataforma no tiene saldo). Inténtalo de nuevo más tarde o avisa al administrador.' });
+  }
+  return res.status(500).json({ success: false, error: err.message });
+}
+
+// =====================================================================
+// Importar texto de un documento (PDF, Word, PowerPoint, Excel, texto) para
+// rellenar la vision. No guarda el archivo ni crea proyecto: devuelve texto.
+// =====================================================================
+const importUpload = require('multer')({ storage: require('multer').memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
+router.post('/import-text', authMiddleware, (req, res, next) => {
+  importUpload.single('file')(req, res, err => {
+    if (err) return res.status(413).json({ success: false, error: 'El archivo supera 15 MB.' });
+    next();
+  });
+}, async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: 'Falta el archivo.' });
+    const out = await require('./lib/p2b-export').extractText(req.file.buffer, req.file.originalname);
+    return res.json({ success: true, data: out });
+  } catch (err) {
+    return res.status(err.status || 422).json({ success: false, error: err.status ? err.message : 'No se pudo leer el archivo.' });
+  }
+});
+
+// =====================================================================
+// Regenerar el plan desde la vision (borrador, solo el promotor, max 3).
+// El plan anterior queda en el historial de versiones. La ficha no cambia.
+// =====================================================================
+router.post('/:id/regenerate', authMiddleware, async (req, res) => {
+  try {
+    const [project] = await sequelize.query(
+      `SELECT * FROM projects WHERE chamber_id = :c AND id = :id`,
+      { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
+    );
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    if (project.proposer_member_id !== req.member.id) {
+      return res.status(403).json({ success: false, error: 'Solo el promotor puede regenerar el plan' });
     }
-    if (/credit balance is too low|billing/i.test(String(err.message))) {
-      return res.status(503).json({ success: false, code: 'ai_credit_exhausted',
-        error: 'El asistente de IA no está disponible en este momento (la cuenta de IA de la plataforma no tiene saldo). Inténtalo de nuevo más tarde o avisa al administrador.' });
+    if (project.plan_status !== 'draft') {
+      return res.status(400).json({ success: false, error: 'Solo se regenera un borrador. Un plan publicado se edita y queda en el historial.' });
     }
-    return res.status(500).json({ success: false, error: err.message });
+    const old = project.plan_json || {};
+    const used = parseInt(old.__regeneraciones || 0, 10) || 0;
+    if (used >= MAX_REGENERATIONS) {
+      return res.status(409).json({ success: false, code: 'max_regeneraciones',
+        error: `Ya se regeneró ${MAX_REGENERATIONS} veces. Edita el plan a mano.` });
+    }
+    const origen = old.__origen || {};
+    const vision = String((req.body && req.body.vision) || origen.vision || '').trim();
+    if (vision.length < 50 || vision.length > 1500) {
+      return res.status(400).json({ success: false, error: 'La visión debe tener entre 50 y 1500 caracteres.' });
+    }
+    const sectorsArr = Array.isArray(origen.sectors) && origen.sectors.length
+      ? origen.sectors : (old.sectors || (project.sector ? [project.sector] : []));
+    const ficha = rules.cleanFicha(project.ficha);
+
+    require('../../config/anthropic-flags').assertAnthropic('camaravirtual');
+    const { plan: generated, usage } = await planGenerator.generatePlan({
+      vision, sector: plannerSectorText(sectorsArr, ficha),
+      countries: origen.countries || project.countries || [], budget_tier: origen.budget_tier || null
+    });
+    require('./lib/scoring').capRoleTargets(generated);
+    const plan = shapeGeneratedPlan(generated, ficha, sectorsArr);
+    plan.__origen = { ...origen, vision, sectors: sectorsArr, vision_editada: vision !== origen.vision };
+    plan.__regeneraciones = used + 1;
+
+    await snapshotPlan(req.chamber_id, project, req.member.id, `Regeneración ${used + 1} de ${MAX_REGENERATIONS}`);
+    const cols = rules.columnsFromPlan(plan);
+    const [updated] = await sequelize.query(
+      `UPDATE projects SET plan_json = :pj, title = COALESCE(:t, title), description = COALESCE(:d, description), updated_at = NOW()
+       WHERE chamber_id = :c AND id = :id RETURNING *`,
+      { replacements: { c: req.chamber_id, id: req.params.id, pj: JSON.stringify(plan), t: cols.title, d: cols.description }, type: QueryTypes.SELECT }
+    );
+    return res.json({ success: true, data: {
+      project: updated, plan_json: plan, usage,
+      regeneraciones: plan.__regeneraciones, restantes: MAX_REGENERATIONS - plan.__regeneraciones,
+      coherence: rules.coherence(plan, ficha),
+    } });
+  } catch (err) {
+    return aiError(res, err, '[unified plan-regenerate]');
   }
 });
 
@@ -464,13 +769,20 @@ router.get('/:id', authMiddleware, async (req, res) => {
     );
     const project = projects[0];
 
-    const sa = await isSuperadmin(req.member.id, req.chamber_id);
-    const isProposer = project.proposer_member_id === req.member.id;
-    const [pmRow] = await sequelize.query(
-      `SELECT 1 FROM project_members WHERE chamber_id = :c AND project_id = :p AND member_id = :m`,
-      { replacements: { c: req.chamber_id, p: req.params.id, m: req.member.id }, type: QueryTypes.SELECT }
-    );
-    const isParticipant = !!pmRow;
+    const vc = await viewerContext(req, project);
+    const sa = vc.isSuperadmin;
+    const isProposer = vc.isProposer;
+    const isParticipant = vc.isParticipant;
+    const level = rules.accessLevel(project, { ...vc, isAdmin: vc.isAdmin || sa });
+    if (level === 'none' && project.plan_status !== 'draft') {
+      return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    }
+    if (level === 'summary') {
+      return res.json({ success: true, data: {
+        ...rules.summaryView(project),
+        viewer_role: { is_superadmin: sa, is_proposer: false, is_participant: false, is_invited: vc.isInvited },
+      } });
+    }
 
     if (project.visibility === 'participants_only') {
       if (!isParticipant && !sa && !isProposer) {
@@ -509,13 +821,22 @@ router.get('/:id', authMiddleware, async (req, res) => {
       });
     }
 
+    const ficha = rules.cleanFicha(project.ficha);
+    const extra = {};
+    if (isProposer || vc.isAdmin || sa) {
+      extra.coherence = rules.coherence(project.plan_json || {}, ficha);
+      extra.contribution = rules.contribution(ficha.presupuesto_eur, {});
+      extra.chamber_rules = await chamberRules(req.chamber_id);
+    }
     return res.json({
       success: true,
       data: {
         ...project,
+        ficha,
+        ...extra,
         team: members,
         fill_status,
-        viewer_role: { is_superadmin: sa, is_proposer: isProposer, is_participant: isParticipant }
+        viewer_role: { is_superadmin: sa, is_admin: vc.isAdmin, is_proposer: isProposer, is_participant: isParticipant, is_invited: vc.isInvited }
       }
     });
   } catch (err) {
@@ -544,6 +865,28 @@ router.put('/:id', authMiddleware, async (req, res) => {
     for (const k of allowed) {
       if (k in req.body) { sets.push(`${k} = :${k}`); r[k] = req.body[k]; }
     }
+    if ('visibility' in req.body) {
+      if (!rules.CHOOSABLE_VISIBILITY.includes(req.body.visibility)) {
+        return res.status(400).json({ success: false, error: 'Visibilidad no válida' });
+      }
+      if (['signed_off', 'executing', 'completed'].includes(projects[0].plan_status)) {
+        return res.status(400).json({ success: false, error: 'Un proyecto firmado queda visible solo para su equipo.' });
+      }
+      sets.push('visibility = :visibility'); r.visibility = req.body.visibility;
+    }
+    // El titulo y el resumen viven en dos sitios (columna y plan): se escriben
+    // juntos para que la lista y el plan nunca digan cosas distintas.
+    const signed = ['signed_off', 'executing', 'completed'].includes(projects[0].plan_status);
+    if (signed && ('title' in req.body || 'description' in req.body)) {
+      return res.status(400).json({ success: false, error: 'El plan está firmado: el título y el resumen se cambian con una enmienda.' });
+    }
+    const hasText = k => (k in req.body) && typeof req.body[k] === 'string' && req.body[k].trim() !== '';
+    if (projects[0].plan_json && !projects[0].plan_json.__kind) {
+      let expr = `COALESCE(plan_json,'{}'::jsonb)`;
+      if (hasText('title')) expr = `jsonb_set(${expr}, '{title}', to_jsonb(CAST(:title AS text)))`;
+      if (hasText('description')) expr = `jsonb_set(${expr}, '{executive_summary}', to_jsonb(CAST(:description AS text)))`;
+      if (hasText('title') || hasText('description')) sets.push(`plan_json = ${expr}`);
+    }
     if (sets.length === 0) return res.status(400).json({ success: false, error: 'No fields to update' });
     sets.push('updated_at = NOW()');
     const result = await sequelize.query(
@@ -561,27 +904,110 @@ router.put('/:id', authMiddleware, async (req, res) => {
 // =====================================================================
 router.put('/:id/plan', authMiddleware, async (req, res) => {
   try {
-    const projects = await sequelize.query(
-      `SELECT id, proposer_member_id, plan_status FROM projects WHERE chamber_id = :c AND id = :id`,
+    const [project] = await sequelize.query(
+      `SELECT * FROM projects WHERE chamber_id = :c AND id = :id`,
       { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
     );
-    if (projects.length === 0) return res.status(404).json({ success: false, error: 'Project not found' });
-    if (projects[0].proposer_member_id !== req.member.id) {
-      return res.status(403).json({ success: false, error: 'Only the proposer can edit the plan' });
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    if (project.proposer_member_id !== req.member.id) {
+      return res.status(403).json({ success: false, error: 'Solo el promotor puede editar el plan' });
     }
-    if (!['draft', 'published'].includes(projects[0].plan_status)) {
-      return res.status(400).json({ success: false, error: `Cannot edit plan in status: ${projects[0].plan_status}` });
+    // Despues de publicar el plan sigue editable mientras dura la
+    // convocatoria; cada cambio guarda la version anterior. Tras cerrar la
+    // convocatoria, el cambio es una enmienda (invalida firmas).
+    const editable = project.plan_status === 'draft' || project.plan_status === 'published'
+      || (project.plan_status === 'recruiting' && !project.recruitment_closed_at);
+    if (!editable) {
+      return res.status(400).json({ success: false, error: `En estado ${project.plan_status} el plan se modifica con una enmienda.` });
     }
     const { plan_json } = req.body;
     const validation = planGenerator.validatePlan(plan_json);
     if (!validation.ok) return res.status(400).json({ success: false, error: validation.error });
 
-    const result = await sequelize.query(
-      `UPDATE projects SET plan_json = :pj, updated_at = NOW()
+    // Lo que no es del editor no lo cambia el editor: vision original y
+    // contador de regeneraciones vienen siempre de la base.
+    const incoming = JSON.parse(JSON.stringify(plan_json));
+    const prev = project.plan_json || {};
+    if (prev.__origen) incoming.__origen = prev.__origen; else delete incoming.__origen;
+    incoming.__regeneraciones = prev.__regeneraciones || 0;
+    if (prev.__calc && !incoming.__calc) incoming.__calc = prev.__calc;
+    delete incoming.ficha;
+
+    const { plan, changes } = rules.recalcPlan(incoming);
+    const ficha = rules.cleanFicha(project.ficha);
+    const cols = rules.columnsFromPlan(plan);
+
+    const isAutosave = req.body.autosave === true;
+    if (project.plan_status !== 'draft') {
+      if (isAutosave) return res.status(400).json({ success: false, error: 'El guardado automático solo aplica al borrador.' });
+      const roleProblem = await roleChangeProblem(req.chamber_id, project, plan);
+      if (roleProblem) return res.status(409).json({ success: false, code: 'perfiles_en_uso', error: roleProblem });
+      await snapshotPlan(req.chamber_id, project, req.member.id,
+        String(req.body.reason || 'Edición del plan durante la convocatoria').slice(0, 500));
+    }
+
+    const [updated] = await sequelize.query(
+      `UPDATE projects SET plan_json = :pj, title = COALESCE(:t, title), description = COALESCE(:d, description), updated_at = NOW()
        WHERE chamber_id = :c AND id = :id RETURNING *`,
-      { replacements: { c: req.chamber_id, id: req.params.id, pj: JSON.stringify(plan_json) }, type: QueryTypes.SELECT }
+      { replacements: { c: req.chamber_id, id: req.params.id, pj: JSON.stringify(plan), t: cols.title, d: cols.description }, type: QueryTypes.SELECT }
     );
-    return res.json({ success: true, data: result[0] });
+    const validationCleared = JSON.stringify(prev) !== JSON.stringify(plan)
+      ? await clearValidation(req.chamber_id, project, req.member.id, 'El plan') : false;
+    return res.json({ success: true, data: updated, plan_json: plan, changes, coherence: rules.coherence(plan, ficha),
+      versioned: project.plan_status !== 'draft', validation_cleared: validationCleared });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =====================================================================
+// Ficha del proyecto (HISPANOTEC v10): lo que declara el promotor.
+// Editable hasta que el equipo firma.
+// =====================================================================
+router.put('/:id/ficha', authMiddleware, async (req, res) => {
+  try {
+    const [project] = await sequelize.query(
+      `SELECT id, proposer_member_id, plan_status, plan_json, ficha, admin_validated_at FROM projects WHERE chamber_id = :c AND id = :id`,
+      { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
+    );
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    if (project.proposer_member_id !== req.member.id) {
+      return res.status(403).json({ success: false, error: 'Solo el promotor puede editar la ficha' });
+    }
+    if (['signed_off', 'executing', 'completed'].includes(project.plan_status)) {
+      return res.status(400).json({ success: false, error: 'La ficha de un proyecto firmado ya no se modifica.' });
+    }
+    const ficha = rules.cleanFicha(req.body && req.body.ficha);
+    const changed = JSON.stringify(rules.cleanFicha(project.ficha)) !== JSON.stringify(ficha);
+    const [updated] = await sequelize.query(
+      `UPDATE projects SET ficha = :f::jsonb, updated_at = NOW() WHERE chamber_id = :c AND id = :id RETURNING id, ficha`,
+      { replacements: { c: req.chamber_id, id: req.params.id, f: JSON.stringify(ficha) }, type: QueryTypes.SELECT }
+    );
+    if (changed) await clearValidation(req.chamber_id, project, req.member.id, 'La ficha');
+    return res.json({ success: true, data: {
+      ficha: updated.ficha,
+      contribution: rules.contribution(ficha.presupuesto_eur, {}),
+      coherence: rules.coherence(project.plan_json || {}, ficha),
+    } });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Revision de coherencia sin guardar (el editor la pide al cambiar campos).
+router.post('/:id/check', authMiddleware, async (req, res) => {
+  try {
+    const [project] = await sequelize.query(
+      `SELECT id, proposer_member_id, ficha FROM projects WHERE chamber_id = :c AND id = :id`,
+      { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
+    );
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    if (project.proposer_member_id !== req.member.id) {
+      return res.status(403).json({ success: false, error: 'Solo el promotor' });
+    }
+    const ficha = rules.cleanFicha(project.ficha);
+    const { plan, changes } = rules.recalcPlan((req.body && req.body.plan_json) || {});
+    return res.json({ success: true, data: { plan_json: plan, changes, coherence: rules.coherence(plan, ficha) } });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -618,10 +1044,15 @@ router.post('/:id/advance', authMiddleware, async (req, res) => {
 router.post('/:id/join', authMiddleware, async (req, res) => {
   try {
     const proj = await sequelize.query(
-      `SELECT id FROM projects WHERE chamber_id = :c AND id = :id`,
+      `SELECT id, visibility, proposer_member_id FROM projects WHERE chamber_id = :c AND id = :id`,
       { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
     );
     if (proj.length === 0) return res.status(404).json({ success: false, error: 'Project not found' });
+    // Unirse directamente solo en proyectos abiertos a todos los socios; en
+    // los demas decide el promotor.
+    if (proj[0].visibility && proj[0].visibility !== 'public_plan' && proj[0].proposer_member_id !== req.member.id) {
+      return res.status(403).json({ success: false, error: 'Este proyecto no admite unirse directamente: pide unirte y el promotor decidirá.' });
+    }
     const existing = await sequelize.query(
       `SELECT id FROM project_members WHERE chamber_id = :c AND project_id = :p AND member_id = :m`,
       { replacements: { c: req.chamber_id, p: req.params.id, m: req.member.id }, type: QueryTypes.SELECT }
@@ -713,24 +1144,43 @@ router.post('/:id/publish', authMiddleware, async (req, res) => {
       `SELECT * FROM projects WHERE chamber_id = :c AND id = :id`,
       { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
     );
-    if (!project) return res.status(404).json({ success: false, error: 'Project not found' });
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
     if (project.proposer_member_id !== req.member.id) {
-      return res.status(403).json({ success: false, error: 'Only the proposer can publish' });
+      return res.status(403).json({ success: false, error: 'Solo el promotor puede publicar' });
     }
     if (project.plan_status !== 'draft') {
-      return res.status(400).json({ success: false, error: `Already ${project.plan_status}` });
+      return res.status(400).json({ success: false, error: `Ya está ${project.plan_status}` });
     }
     const validation = planGenerator.validatePlan(project.plan_json);
     if (!validation.ok) return res.status(400).json({ success: false, error: validation.error });
 
+    const ficha = rules.cleanFicha(project.ficha);
+    const { plan } = rules.recalcPlan(project.plan_json);
+    const coh = rules.coherence(plan, ficha);
+    if (!coh.ok) {
+      return res.status(400).json({ success: false, code: 'incoherente',
+        error: 'El plan tiene datos por completar antes de publicar.', coherence: coh });
+    }
+    const cr = await chamberRules(req.chamber_id);
+    if (cr.requireFicha && !ficha.confidencialidad_aceptada) {
+      return res.status(400).json({ success: false, code: 'ficha_incompleta',
+        error: 'Acepta el compromiso de confidencialidad en la ficha antes de publicar.' });
+    }
+    const visibility = rules.normalizeVisibility(req.body && req.body.visibility,
+      rules.CHOOSABLE_VISIBILITY.includes(project.visibility) ? project.visibility : 'members_summary');
+    const cols = rules.columnsFromPlan(plan);
+
     const deadline = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     const [updated] = await sequelize.query(
       `UPDATE projects
-       SET plan_status = 'recruiting', visibility = 'public_plan',
+       SET plan_status = 'recruiting', visibility = :vis, plan_json = :pj,
+           title = COALESCE(:t, title), description = COALESCE(:d, description),
            recruitment_deadline = :dl, updated_at = NOW()
-       WHERE chamber_id = :c AND id = :id RETURNING *`,
-      { replacements: { c: req.chamber_id, id: req.params.id, dl: deadline }, type: QueryTypes.SELECT }
+       WHERE chamber_id = :c AND id = :id AND plan_status = 'draft' RETURNING *`,
+      { replacements: { c: req.chamber_id, id: req.params.id, dl: deadline, vis: visibility,
+          pj: JSON.stringify(plan), t: cols.title, d: cols.description }, type: QueryTypes.SELECT }
     );
+    if (!updated) return res.status(409).json({ success: false, error: 'El proyecto cambió de estado mientras se publicaba.' });
 
     // Auto-compute IRS on publish. Deterministic-only (no AI on hot path);
     // the proposer can click "Recompute (AI)" later for the cohesion lift.
@@ -753,50 +1203,9 @@ router.post('/:id/publish', authMiddleware, async (req, res) => {
       );
     } catch (e) { console.error('[publish auto-IRS]', e.message); }
 
-    let invitationsCreated = 0;
-    try {
-      const plan = project.plan_json;
-      if (Array.isArray(plan.team_roles_required)) {
-        const members = await sequelize.query(
-          `SELECT id, first_name, last_name, email, country, region_id, sector,
-                  sub_specialty, bio, company_name, trust_score
-           FROM members WHERE chamber_id = :c AND id != :proposer AND status = 'active'`,
-          { replacements: { c: req.chamber_id, proposer: project.proposer_member_id }, type: QueryTypes.SELECT }
-        );
-        const N = 3;
-        for (let i = 0; i < plan.team_roles_required.length; i++) {
-          const role = plan.team_roles_required[i];
-          const ranked = members
-            .map(m => ({ member: m, score: scoreMember(m, role) }))
-            .sort((a, b) => b.score - a.score)
-            .slice(0, N);
-          for (const r of ranked) {
-            const [existing] = await sequelize.query(
-              `SELECT id FROM project_invitations
-               WHERE chamber_id = :c AND project_id = :p AND member_id = :m AND role_index = :i`,
-              { replacements: { c: req.chamber_id, p: req.params.id, m: r.member.id, i }, type: QueryTypes.SELECT }
-            );
-            if (existing) continue;
-            await sequelize.query(
-              `INSERT INTO project_invitations
-               (chamber_id, project_id, member_id, role_index, role_title, status, match_score, invited_by_member_id, invited_at)
-               VALUES (:c, :p, :m, :i, :rt, 'pending', :s, :inv, NOW())`,
-              {
-                replacements: {
-                  c: req.chamber_id, p: req.params.id, m: r.member.id, i,
-                  rt: role.role_title || `Role ${i + 1}`, s: r.score.toFixed(3), inv: req.member.id
-                }
-              }
-            );
-            invitationsCreated++;
-          }
-        }
-      }
-    } catch (invErr) {
-      console.error('[unified publish auto-invite]', invErr.message);
-    }
-
-    return res.json({ success: true, data: { ...updated, invitations_created: invitationsCreated } });
+    // Publicar NO invita a nadie. La IA propone candidatos (invite-matches en
+    // modo vista previa) y el promotor elige a quien se envia la invitacion.
+    return res.json({ success: true, data: { ...updated, invitations_created: 0, next: 'proponer_candidatos', coherence: coh } });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -903,7 +1312,10 @@ router.post('/:id/invite-matches', authMiddleware, async (req, res) => {
       { replacements: { c: req.chamber_id, proposer: project.proposer_member_id }, type: QueryTypes.SELECT }
     );
 
-    const N = parseInt(req.body.top_n || 3);
+    const N = Math.max(1, Math.min(10, parseInt(req.body.top_n || 3, 10) || 3));
+    // La IA propone; el promotor decide. Sin "send" + lista de elegidos, esta
+    // ruta solo devuelve candidatos y no escribe nada.
+    const sendMode = req.body.mode === 'send';
 
     // ALREADY-INVITED guard: don't re-invite anyone who already has an invitation
     // on this project from a prior run of invite-matches.
@@ -945,8 +1357,50 @@ router.post('/:id/invite-matches', authMiddleware, async (req, res) => {
       newAssignments.push(pair);
     }
 
+    // Razones visibles del puntaje (sin la cuenta interna).
+    function reasonsFor(m, role) {
+      const out = [];
+      const f = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const hay = f([m.bio, m.sub_specialty, m.company_name, m.sector].join(' '));
+      for (const sk of (role.required_skills || [])) { if (sk && hay.includes(f(sk).slice(0, 8))) out.push('Habilidad: ' + sk); }
+      for (const sc of (role.preferred_sectors || [])) { if (sc && f(m.sector).includes(f(sc).slice(0, 6))) out.push('Sector: ' + sc); }
+      for (const rg of (role.preferred_regions || [])) { if (rg && f(m.country).includes(f(rg).slice(0, 5))) out.push('País: ' + m.country); }
+      return out.slice(0, 4);
+    }
+
+    if (!sendMode) {
+      const candidates = plan.team_roles_required.map((role, i) => ({
+        role_index: i, role_title: role.role_title, must_have: !!role.must_have,
+        already_invited: (priorByRole.get(i) || []).length,
+        candidates: newAssignments.filter(a => a.roleIndex === i).map(a => ({
+          member_id: a.member.id, name: `${a.member.first_name} ${a.member.last_name}`,
+          company: a.member.company_name || null, country: a.member.country || null,
+          sector: a.member.sector || null, score: Number(a.score.toFixed(3)),
+          reasons: reasonsFor(a.member, a.role),
+        })),
+      }));
+      return res.json({ success: true, data: { mode: 'preview', invitations_created: 0, by_role: candidates,
+        note: 'Propuesta de la IA. No se ha enviado ninguna invitación.' } });
+    }
+
+    // Envio: solo los pares que el promotor marco, comprobados uno a uno.
+    const picked = Array.isArray(req.body.selections) ? req.body.selections : [];
+    if (!picked.length) return res.status(400).json({ success: false, error: 'Elige al menos una persona.' });
+    const byId = new Map(members.map(m => [m.id, m]));
+    const seen = new Set();
+    const chosen = [];
+    for (const sel of picked.slice(0, 100)) {
+      const mid = parseInt(sel && sel.member_id, 10), ri = parseInt(sel && sel.role_index, 10);
+      if (!byId.has(mid) || !(ri >= 0 && ri < plan.team_roles_required.length)) continue;
+      if (alreadyInvitedMemberIds.has(mid) || seen.has(mid)) continue;
+      seen.add(mid);
+      const role = plan.team_roles_required[ri];
+      chosen.push({ member: byId.get(mid), roleIndex: ri, role, score: scoreMember(byId.get(mid), role) });
+    }
+    if (!chosen.length) return res.status(400).json({ success: false, error: 'Ninguna de las personas elegidas se puede invitar (ya invitada o no es socia activa).' });
+
     let invitationsCreated = 0;
-    for (const a of newAssignments) {
+    for (const a of chosen) {
       await sequelize.query(
         `INSERT INTO project_invitations
          (chamber_id, project_id, member_id, role_index, role_title, status, match_score, invited_by_member_id, invited_at)
@@ -963,7 +1417,7 @@ router.post('/:id/invite-matches', authMiddleware, async (req, res) => {
 
     // Build response grouped by role for the UI.
     const byRole = plan.team_roles_required.map((role, i) => {
-      const newForRole = newAssignments
+      const newForRole = chosen
         .filter(a => a.roleIndex === i)
         .map(a => ({
           member_id: a.member.id,
@@ -980,7 +1434,7 @@ router.post('/:id/invite-matches', authMiddleware, async (req, res) => {
         { replacements: { c: req.chamber_id, id: req.params.id } }
       );
     }
-    return res.json({ success: true, data: { invitations_created: invitationsCreated, by_role: byRole } });
+    return res.json({ success: true, data: { mode: 'send', invitations_created: invitationsCreated, by_role: byRole } });
   } catch (err) {
     console.error('[unified invite-matches]', err);
     return res.status(500).json({ success: false, error: err.message });
@@ -1037,6 +1491,14 @@ router.post('/:id/invite-member', authMiddleware, async (req, res) => {
       { replacements: { c: req.chamber_id, p: req.params.id, m: memberId, i: roleIndex }, type: QueryTypes.SELECT }
     );
     if (dupe) {
+      if (dupe.status === 'pending') {
+        // Una auto-candidatura pendiente: el promotor la convierte en invitacion.
+        const [conv] = await sequelize.query(
+          `UPDATE project_invitations SET invited_by_member_id = :inv WHERE chamber_id = :c AND id = :id
+             AND (invited_by_member_id IS NULL OR invited_by_member_id = member_id) RETURNING *`,
+          { replacements: { c: req.chamber_id, id: dupe.id, inv: req.member.id }, type: QueryTypes.SELECT });
+        if (conv) return res.status(200).json({ success: true, data: conv, converted_request: true });
+      }
       return res.status(409).json({ success: false, error: `Member already has a ${dupe.status} invitation for this role` });
     }
 
@@ -1111,6 +1573,13 @@ router.post('/:id/invitations/:inv_id/respond', authMiddleware, async (req, res)
     }
     if (inv.status !== 'pending') {
       return res.status(400).json({ success: false, error: `Invitation already ${inv.status}` });
+    }
+    if (action === 'accept' && (!inv.invited_by_member_id || inv.invited_by_member_id === req.member.id)) {
+      const [pv] = await sequelize.query(`SELECT visibility FROM projects WHERE chamber_id = :c AND id = :p`,
+        { replacements: { c: req.chamber_id, p: req.params.id }, type: QueryTypes.SELECT });
+      if (pv && pv.visibility !== 'public_plan') {
+        return res.status(403).json({ success: false, error: 'Tu solicitud está pendiente: el promotor decide si te invita.' });
+      }
     }
     const newStatus = action === 'accept' ? 'accepted' : 'declined';
     await sequelize.query(
@@ -1199,10 +1668,13 @@ router.post('/:id/request-join', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: 'role_index required' });
     }
     const [proj] = await sequelize.query(
-      `SELECT plan_json, plan_status FROM projects WHERE chamber_id = :c AND id = :id`,
+      `SELECT plan_json, plan_status, visibility FROM projects WHERE chamber_id = :c AND id = :id`,
       { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
     );
     if (!proj) return res.status(404).json({ success: false, error: 'Project not found' });
+    // En un proyecto solo para invitados o reservado no se pide entrar: es
+    // como si no existiera para quien no fue invitado.
+    if (['invited_only', 'reserved'].includes(proj.visibility)) return res.status(404).json({ success: false, error: 'Project not found' });
     if (!['published', 'recruiting'].includes(proj.plan_status)) {
       return res.status(400).json({ success: false, error: `Cannot request join in status: ${proj.plan_status}` });
     }
@@ -1535,6 +2007,14 @@ router.post('/:id/signoff', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, error: `Cannot sign off in status: ${proj.plan_status}` });
     }
 
+    // Antes de firmar se comprueban los requisitos (coherencia, equipo,
+    // presupuesto, ficha y, si la camara lo pide, su validacion).
+    const ready = await readinessOf(req.chamber_id, proj);
+    if (!ready.ready) {
+      return res.status(409).json({ success: false, code: 'requisitos_pendientes',
+        error: 'Faltan requisitos antes de firmar.', readiness: ready });
+    }
+
     const isProposer = proj.proposer_member_id === req.member.id;
     let isParticipant = isProposer;
     if (!isParticipant) {
@@ -1700,6 +2180,7 @@ router.post('/:id/amend-plan', authMiddleware, async (req, res) => {
        WHERE chamber_id = :c AND id = :id`,
       { replacements: { c: req.chamber_id, id: req.params.id, pj: JSON.stringify(plan_json) } }
     );
+    await clearValidation(req.chamber_id, project, req.member.id, 'El plan (enmienda)');
     const [{ count: signaturesInvalidated }] = await sequelize.query(
       `WITH d AS (DELETE FROM project_signoffs WHERE chamber_id = :c AND project_id = :p RETURNING id)
        SELECT COUNT(*) AS count FROM d`,
@@ -1735,8 +2216,21 @@ router.post('/:id/amend-plan', authMiddleware, async (req, res) => {
 // =====================================================================
 // GET /:id/plan-versions
 // =====================================================================
+async function canSeeFullPlan(req, projectId) {
+  const [project] = await sequelize.query(
+    `SELECT id, proposer_member_id, plan_status, visibility FROM projects WHERE chamber_id = :c AND id = :id`,
+    { replacements: { c: req.chamber_id, id: projectId }, type: QueryTypes.SELECT }
+  );
+  if (!project) return false;
+  const vc = await viewerContext(req, project);
+  // Las versiones de un borrador (regeneraciones) son del promotor.
+  if (project.plan_status === 'draft') return vc.isProposer;
+  return rules.accessLevel(project, { ...vc, isAdmin: vc.isAdmin || vc.isSuperadmin }) === 'full';
+}
+
 router.get('/:id/plan-versions', authMiddleware, async (req, res) => {
   try {
+    if (!(await canSeeFullPlan(req, req.params.id))) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
     const versions = await sequelize.query(
       `SELECT v.id, v.plan_version_hash, v.created_at, v.amendment_reason,
               m.first_name || ' ' || m.last_name AS created_by_name
@@ -1753,6 +2247,7 @@ router.get('/:id/plan-versions', authMiddleware, async (req, res) => {
 
 router.get('/:id/plan-versions/:vid', authMiddleware, async (req, res) => {
   try {
+    if (!(await canSeeFullPlan(req, req.params.id))) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
     const [v] = await sequelize.query(
       `SELECT v.*, m.first_name || ' ' || m.last_name AS created_by_name
        FROM project_plan_versions v LEFT JOIN members m ON m.id = v.created_by_member_id
@@ -1761,6 +2256,105 @@ router.get('/:id/plan-versions/:vid', authMiddleware, async (req, res) => {
     );
     if (!v) return res.status(404).json({ success: false, error: 'Version not found' });
     return res.json({ success: true, data: v });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =====================================================================
+// Requisitos antes de firmar (lista visible para el equipo y la camara)
+// =====================================================================
+router.get('/:id/readiness', authMiddleware, async (req, res) => {
+  try {
+    const [project] = await sequelize.query(
+      `SELECT * FROM projects WHERE chamber_id = :c AND id = :id`,
+      { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
+    );
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    const vc = await viewerContext(req, project);
+    if (!(vc.isProposer || vc.isParticipant || vc.isAdmin)) {
+      return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    }
+    const ready = await readinessOf(req.chamber_id, project);
+    const ficha = rules.cleanFicha(project.ficha);
+    return res.json({ success: true, data: { ...ready,
+      admin_validated_at: project.admin_validated_at, admin_validation_note: project.admin_validation_note,
+      contribution: rules.contribution(ficha.presupuesto_eur, {}) } });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =====================================================================
+// Validacion de la camara: la decide una persona de la administracion
+// (identidad, titular real, sanciones UE/ONU, viabilidad). La plataforma no
+// valida nada sola; solo registra quien decidio y cuando.
+// =====================================================================
+router.post('/:id/validate', authMiddleware, async (req, res) => {
+  try {
+    const [project] = await sequelize.query(
+      `SELECT id, proposer_member_id, plan_status FROM projects WHERE chamber_id = :c AND id = :id`,
+      { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
+    );
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    const vc = await viewerContext(req, project);
+    if (!vc.isAdmin) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    if (vc.isProposer) return res.status(403).json({ success: false, error: 'El promotor no puede validar su propio proyecto.' });
+    if (!['published', 'recruiting', 'fully_staffed', 'pending_signoff', 'recruitment_failed'].includes(project.plan_status)) {
+      return res.status(400).json({ success: false, error: `No se valida un proyecto en estado ${project.plan_status}.` });
+    }
+    const approved = req.body && req.body.approved === true;
+    const note = String((req.body && req.body.note) || '').trim().slice(0, 2000);
+    if (!approved && !note) return res.status(400).json({ success: false, error: 'Indica el motivo al retirar o denegar la validación.' });
+    const [updated] = await sequelize.query(
+      `UPDATE projects SET admin_validated_at = ${approved ? 'NOW()' : 'NULL'},
+              admin_validated_by = ${approved ? ':m' : 'NULL'}, admin_validation_note = :n, updated_at = NOW()
+       WHERE chamber_id = :c AND id = :id RETURNING id, admin_validated_at, admin_validation_note`,
+      { replacements: { c: req.chamber_id, id: req.params.id, m: req.member.id, n: note || null }, type: QueryTypes.SELECT }
+    );
+    try {
+      await sequelize.query(
+        `INSERT INTO project_messages (chamber_id, project_id, member_id, body, created_at) VALUES (:c, :p, :m, :b, NOW())`,
+        { replacements: { c: req.chamber_id, p: req.params.id, m: req.member.id,
+          b: approved ? '[SISTEMA] La cámara validó el proyecto.' + (note ? ' Nota: ' + note : '')
+                      : '[SISTEMA] La cámara no validó el proyecto. Motivo: ' + note } }
+      );
+    } catch (_) { /* sin tabla de mensajes */ }
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =====================================================================
+// Exportar el plan (Markdown o JSON) para quien tiene acceso completo.
+// =====================================================================
+router.get('/:id/export', authMiddleware, async (req, res) => {
+  try {
+    const [project] = await sequelize.query(
+      `SELECT p.*, m.first_name || ' ' || m.last_name AS proposer_name
+       FROM projects p LEFT JOIN members m ON m.id = p.proposer_member_id
+       WHERE p.chamber_id = :c AND p.id = :id`,
+      { replacements: { c: req.chamber_id, id: req.params.id }, type: QueryTypes.SELECT }
+    );
+    if (!project) return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    const vc = await viewerContext(req, project);
+    const level = rules.accessLevel(project, { ...vc, isAdmin: vc.isAdmin || vc.isSuperadmin });
+    if (level !== 'full' || (project.plan_status === 'draft' && !vc.isProposer)) {
+      return res.status(404).json({ success: false, error: 'Proyecto no encontrado' });
+    }
+    const exporter = require('./lib/p2b-export');
+    const name = `proyecto-${project.id}`;
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.query.format === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${name}.json"`);
+      return res.send(JSON.stringify({ project: { id: project.id, title: project.title, plan_status: project.plan_status },
+        ficha: rules.cleanFicha(project.ficha), plan: exporter.publicPlan(project.plan_json) }, null, 2));
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}.md"`);
+    return res.send(exporter.toMarkdown(project, rules.cleanFicha(project.ficha)));
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

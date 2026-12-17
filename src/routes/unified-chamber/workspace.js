@@ -460,6 +460,11 @@ router.post('/documents', authMiddleware, requireProjectParticipant, async (req,
   try {
     const { title, file_url, doc_type } = req.body;
     if (!title || !file_url) return res.status(400).json({ success: false, error: 'title and file_url required' });
+    // Solo enlaces http(s): un "javascript:" guardado aqui se ejecutaria al
+    // abrirlo otro miembro del equipo.
+    if (!/^https?:\/\//i.test(String(file_url).trim())) {
+      return res.status(400).json({ success: false, error: 'El enlace debe empezar por http:// o https://' });
+    }
     const [doc] = await sequelize.query(
       `INSERT INTO project_documents
        (chamber_id, project_id, uploaded_by_member_id, title, file_url, doc_type, visibility, created_at)
@@ -473,6 +478,114 @@ router.post('/documents', authMiddleware, requireProjectParticipant, async (req,
       }
     );
     return res.status(201).json({ success: true, data: doc });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =====================================================================
+// SUBIR UN ARCHIVO al espacio del proyecto (antes solo admitia enlaces).
+// El archivo vive en Postgres (el disco de Render se borra en cada despliegue)
+// y el tipo se decide por sus bytes, no por el nombre.
+// =====================================================================
+const multer = require('multer');
+const WS_MAX_MB = 20;
+const wsUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: WS_MAX_MB * 1024 * 1024, files: 1 } });
+const WS_KINDS = {
+  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', txt: 'text/plain; charset=utf-8',
+};
+function wsKind(buf) {
+  if (!buf || buf.length < 4) return null;
+  if (buf.slice(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return 'png';
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'jpg';
+  if (buf[0] === 0x50 && buf[1] === 0x4B && buf[2] === 0x03 && buf[3] === 0x04) {
+    const probe = buf.toString('latin1');
+    if (probe.includes('word/')) return 'docx';
+    if (probe.includes('xl/')) return 'xlsx';
+    if (probe.includes('ppt/')) return 'pptx';
+    return null;
+  }
+  if (buf.includes(0)) return null;
+  return buf.toString('utf8').includes('\uFFFD') ? null : 'txt';
+}
+let wsSchema = null;
+function ensureWsSchema() {
+  if (!wsSchema) {
+    wsSchema = sequelize.query(`
+      CREATE TABLE IF NOT EXISTS project_document_files (
+        id SERIAL PRIMARY KEY,
+        chamber_id INTEGER NOT NULL,
+        project_id INTEGER NOT NULL,
+        document_id INTEGER NOT NULL,
+        filename VARCHAR(255) NOT NULL,
+        kind VARCHAR(10) NOT NULL,
+        mime VARCHAR(160) NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        data BYTEA NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`).then(() => sequelize.query(`CREATE INDEX IF NOT EXISTS idx_project_document_files_doc
+        ON project_document_files (chamber_id, project_id, document_id)`))
+      .catch(e => { wsSchema = null; throw e; });
+  }
+  return wsSchema;
+}
+
+router.post('/documents/upload', authMiddleware, requireProjectParticipant, (req, res, next) => {
+  wsUpload.single('file')(req, res, err => {
+    if (err) return res.status(413).json({ success: false, error: `El archivo supera ${WS_MAX_MB} MB.` });
+    next();
+  });
+}, async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: 'Falta el archivo.' });
+    const kind = wsKind(req.file.buffer);
+    if (!kind) return res.status(415).json({ success: false, error: 'Tipo no admitido. Sube PDF, Word, Excel, PowerPoint, imagen PNG/JPG o texto.' });
+    await ensureWsSchema();
+    let name = String(req.file.originalname || 'documento');
+    try { const d = Buffer.from(name, 'latin1').toString('utf8'); if (!d.includes('\uFFFD')) name = d; } catch (_) {}
+    name = name.replace(/[\\/\u0000-\u001F"<>|:*?]/g, '_').slice(0, 200) || 'documento';
+    const title = String((req.body && req.body.title) || name.replace(/\.[a-z0-9]{1,5}$/i, '')).trim().slice(0, 200) || 'Documento';
+    const [doc] = await sequelize.query(
+      `INSERT INTO project_documents
+       (chamber_id, project_id, uploaded_by_member_id, title, file_url, doc_type, visibility, created_at)
+       VALUES (:c, :p, :m, :t, '', :dt, 'participants', NOW()) RETURNING *`,
+      { replacements: { c: req.chamber_id, p: req.params.id, m: req.member.id, t: title, dt: (req.body && req.body.doc_type) || 'other' }, type: QueryTypes.SELECT }
+    );
+    await sequelize.query(
+      `INSERT INTO project_document_files (chamber_id, project_id, document_id, filename, kind, mime, size_bytes, data)
+       VALUES (:c, :p, :d, :n, :k, :mi, :sz, :data)`,
+      { replacements: { c: req.chamber_id, p: req.params.id, d: doc.id, n: name, k: kind, mi: WS_KINDS[kind], sz: req.file.size, data: req.file.buffer } }
+    );
+    const url = `documents/${doc.id}/file`;
+    const [upd] = await sequelize.query(
+      `UPDATE project_documents SET file_url = :u WHERE chamber_id = :c AND project_id = :p AND id = :d RETURNING *`,
+      { replacements: { c: req.chamber_id, p: req.params.id, d: doc.id, u: url }, type: QueryTypes.SELECT }
+    );
+    return res.status(201).json({ success: true, data: { ...upd, uploaded: true, kind, size_bytes: req.file.size } });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get('/documents/:docId/file', authMiddleware, requireProjectParticipant, async (req, res) => {
+  try {
+    await ensureWsSchema();
+    const [f] = await sequelize.query(
+      `SELECT filename, kind, mime, data FROM project_document_files
+       WHERE chamber_id = :c AND project_id = :p AND document_id = :d`,
+      { replacements: { c: req.chamber_id, p: req.params.id, d: parseInt(req.params.docId, 10) || 0 }, type: QueryTypes.SELECT }
+    );
+    if (!f) return res.status(404).json({ success: false, error: 'Archivo no encontrado' });
+    const inline = ['pdf', 'png', 'jpg', 'txt'].includes(f.kind) && req.query.download !== '1';
+    res.setHeader('Content-Type', f.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.filename)}`);
+    return res.send(f.data);
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

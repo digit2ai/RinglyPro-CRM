@@ -4853,24 +4853,32 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
 
       var inviteBtn = document.getElementById('inviteMatchesBtn');
       if (inviteBtn) inviteBtn.addEventListener('click', async function() {
+        // The AI proposes; the project owner decides. Nothing is sent until
+        // the owner ticks people and presses Send.
         var msg = document.getElementById('projActionMsg');
-        msg.innerHTML = '<div class="text-muted text-sm">Running AI matching across the chamber...</div>';
+        msg.innerHTML = '<div class="text-muted text-sm">Finding members who fit each role...</div>';
         try {
-          var r = await apiFetch('/projects/'+id+'/invite-matches', { method:'POST', body:JSON.stringify({ top_n: 3 }) });
-          if (r.success) {
-            var d = r.data;
-            var h = '<div class="success-msg">Invited '+d.invitations_created+' members across '+d.by_role.length+' roles.</div>';
-            h += '<div style="background:var(--gray-50);padding:12px;border-radius:6px;font-size:12px;margin-top:8px;max-height:280px;overflow-y:auto">';
-            d.by_role.forEach(function(rl) {
-              h += '<div style="margin-bottom:10px"><strong>'+esc(rl.role_title||'Role')+'</strong>'+(rl.must_have?' <span style="background:var(--red);color:white;padding:1px 6px;border-radius:3px;font-size:9px">MUST</span>':'')+'</div>';
-              rl.invitees.forEach(function(inv) {
-                h += '<div class="text-sm" style="margin-left:12px">&middot; '+esc(inv.name)+' ('+(Math.round(inv.score*100))+'% match)'+(inv.existing?' <em>[already invited]</em>':'')+'</div>';
-              });
+          var r = await apiFetch('/projects/'+id+'/invite-matches', { method:'POST', body:JSON.stringify({ top_n: 5, mode: 'preview' }) });
+          if (!r.success) { msg.innerHTML = '<div class="error-msg">'+(r.error||'Error')+'</div>'; return; }
+          var h = '<div class="text-sm" style="margin-top:8px"><strong>AI proposal.</strong> No invitation has been sent. Tick who to invite.</div>';
+          h += '<div style="background:var(--gray-50);padding:12px;border-radius:6px;font-size:12px;margin-top:8px;max-height:280px;overflow-y:auto">';
+          r.data.by_role.forEach(function(rl) {
+            h += '<div style="margin:6px 0 4px"><strong>'+esc(rl.role_title||'Role')+'</strong>'+(rl.must_have?' <span style="background:var(--red);color:white;padding:1px 6px;border-radius:3px;font-size:9px">MUST</span>':'')+'</div>';
+            if (!rl.candidates.length) h += '<div class="text-sm text-muted" style="margin-left:12px">No more matching members.</div>';
+            rl.candidates.forEach(function(c) {
+              h += '<label class="text-sm" style="display:block;margin-left:12px"><input type="checkbox" class="legacyCandPick" data-mid="'+c.member_id+'" data-ri="'+rl.role_index+'"> '+esc(c.name)+' ('+Math.round(c.score*100)+'% match)</label>';
             });
-            h += '</div>';
-            msg.innerHTML = h;
-            setTimeout(function(){ showProjectDetail(id); }, 2000);
-          } else { msg.innerHTML = '<div class="error-msg">'+(r.error||'Error')+'</div>'; }
+          });
+          h += '</div><button class="btn btn-primary btn-sm" id="legacyCandSend" style="margin-top:8px">Send invitations to ticked members</button> <span id="legacyCandMsg" class="text-sm"></span>';
+          msg.innerHTML = h;
+          document.getElementById('legacyCandSend').addEventListener('click', async function() {
+            var sel = Array.prototype.map.call(document.querySelectorAll('.legacyCandPick:checked'), function(i){ return { member_id: parseInt(i.dataset.mid), role_index: parseInt(i.dataset.ri) }; });
+            var out = document.getElementById('legacyCandMsg');
+            if (!sel.length) { out.textContent = 'Tick at least one member.'; return; }
+            var s2 = await apiFetch('/projects/'+id+'/invite-matches', { method:'POST', body:JSON.stringify({ mode: 'send', selections: sel }) });
+            if (s2.success) { out.textContent = 'Invitations sent: '+s2.data.invitations_created+'.'; setTimeout(function(){ showProjectDetail(id); }, 1500); }
+            else out.textContent = s2.error || 'Error';
+          });
         } catch(e) { msg.innerHTML = '<div class="error-msg">'+esc(e.message)+'</div>'; }
       });
 

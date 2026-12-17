@@ -91,7 +91,11 @@ async function authReq(token, path, method, body) {
     `${publish.body.data.invitations_created} invitations`);
 
   // Re-run matching with higher top_n to ensure plenty of candidates per role
-  await authReq(proposerToken, `/projects/${PID}/invite-matches`, 'POST', { top_n: 10 });
+  { // The AI proposes; the owner sends to the people it picks (here: all proposed).
+    const pv = await authReq(proposerToken, `/projects/${PID}/invite-matches`, 'POST', { top_n: 10, mode: 'preview' });
+    const sel = ((pv.data && pv.data.by_role) || []).flatMap(r => r.candidates.map(c => ({ member_id: c.member_id, role_index: r.role_index })));
+    if (sel.length) await authReq(proposerToken, `/projects/${PID}/invite-matches`, 'POST', { mode: 'send', selections: sel });
+  }
 
   // Have testers accept enough roles to fill must_have
   const allInvitations = await seq.query(

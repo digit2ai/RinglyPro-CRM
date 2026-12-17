@@ -82,7 +82,9 @@ async function authReq(token, path, method, body) {
   check('plan published', publish.body.success, publish.body.success ? publish.body.data.plan_status : publish.body.error);
 
   console.log('\n=== STAGE 1: AI Recruitment ===');
-  const inv = await authReq(proposerToken, `/projects/${PID}/invite-matches`, 'POST', { top_n: 5 });
+  const pv = await authReq(proposerToken, `/projects/${PID}/invite-matches`, 'POST', { top_n: 5, mode: 'preview' });
+  const sel = ((pv.data && pv.data.by_role) || []).flatMap(r => r.candidates.map(c => ({ member_id: c.member_id, role_index: r.role_index })));
+  const inv = await authReq(proposerToken, `/projects/${PID}/invite-matches`, 'POST', { mode: 'send', selections: sel });
   check('AI invitations created', inv.body.success && inv.body.data.invitations_created > 0,
     inv.body.success ? `${inv.body.data.invitations_created} invites across ${inv.body.data.by_role.length} roles` : inv.body.error);
 

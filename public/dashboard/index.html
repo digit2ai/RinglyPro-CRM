@@ -891,7 +891,8 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       opts = methodOrOpts;
     }
     var token = getToken();
-    var headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    var isForm = (typeof FormData !== 'undefined') && (opts.body instanceof FormData);
+    var headers = isForm ? { ...(opts.headers || {}) } : { 'Content-Type': 'application/json', ...(opts.headers || {}) };
     if (token) headers['Authorization'] = 'Bearer ' + token;
     var res = await fetch(API + path, { ...opts, headers });
     var data = await res.json();
@@ -1215,33 +1216,40 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
   }
 
   // -- Sectors list --
+  // Nombres revisados con HISPANOTEC (dic-2026). Las claves (v) no cambian:
+  // los socios y proyectos ya guardados conservan su sector.
   var SECTORS = [
+    {v:'administracion_publica',label:'Administración Pública'},
     {v:'agricultura',label:'Agricultura'},
-    {v:'alimentos_bebidas',label:'Alimentos y Bebidas'},
-    {v:'automotriz',label:'Automotriz'},
+    {v:'alimentos_bebidas',label:'Alimentación'},
+    {v:'automotriz',label:'Automoción'},
+    {v:'aviacion',label:'Aviación'},
+    {v:'finanzas',label:'Banca y Finanzas'},
     {v:'belleza_bienestar',label:'Belleza y Bienestar'},
-    {v:'bienes_raices',label:'Bienes Raices'},
     {v:'ciberseguridad',label:'Ciberseguridad'},
     {v:'comercio_exterior',label:'Comercio Exterior'},
-    {v:'construccion',label:'Construccion'},
-    {v:'consultoria',label:'Consultoria'},
-    {v:'educacion',label:'Educacion'},
-    {v:'energia',label:'Energia'},
-    {v:'finanzas',label:'Finanzas'},
-    {v:'hoteleria_turismo',label:'Hoteleria y Turismo'},
+    {v:'construccion',label:'Construcción'},
+    {v:'consultoria',label:'Consultoría'},
+    {v:'educacion',label:'Educación'},
+    {v:'energia',label:'Energía'},
+    {v:'salud',label:'Hospitales y Farmacia'},
+    {v:'hoteleria_turismo',label:'Hostelería y Turismo'},
+    {v:'bienes_raices',label:'Inmobiliario'},
     {v:'legal',label:'Legal'},
-    {v:'logistica',label:'Logistica'},
+    {v:'logistica',label:'Logística'},
     {v:'manufactura',label:'Manufactura'},
-    {v:'marketing_digital',label:'Marketing Digital'},
-    {v:'medios_comunicacion',label:'Medios de Comunicacion'},
-    {v:'mineria',label:'Mineria'},
+    {v:'marketing_digital',label:'Marketing'},
+    {v:'medios_comunicacion',label:'Medios de Comunicación'},
+    {v:'mineria',label:'Minería'},
+    {v:'movilidad',label:'Movilidad'},
+    {v:'textil',label:'Moda'},
     {v:'retail',label:'Retail'},
-    {v:'salud',label:'Salud'},
+    {v:'robotica',label:'Robótica'},
     {v:'seguros',label:'Seguros'},
     {v:'servicios_profesionales',label:'Servicios Profesionales'},
-    {v:'tecnologia',label:'Tecnologia'},
-    {v:'textil',label:'Textil'}
+    {v:'tecnologia',label:'Tecnología'}
   ];
+  function sectorLabel(v) { for (var i = 0; i < SECTORS.length; i++) if (SECTORS[i].v === v) return SECTORS[i].label; return v || ''; }
 
   function sectorOptions(selected, placeholder) {
     var h = '<option value="">'+(placeholder||'Todos los sectores')+'</option>';
@@ -2142,7 +2150,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     el.innerHTML =
       '<div class="flex-between mb-16">' +
         '<div>' + tabBtn('all','Todos') + tabBtn('mine','Mis Proyectos') + tabBtn('invited','Invitado / Unido') + tabBtn('open_rfq','Cotizaciones y Roles que Coinciden') + tabBtn('investment_grade','Investment Grade') + '</div>' +
-        '<button class="btn btn-primary" id="newProjectBtn">+ New Project</button>' +
+        '<button class="btn btn-primary" id="newProjectBtn">+ Nuevo proyecto</button>' +
       '</div>' +
       '<div id="projectList"><div class="loading">Cargando...</div></div>';
 
@@ -3102,25 +3110,62 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     }
   }
 
+  // Paises fuera del mundo hispano: solo como destino (criterio HISPANOTEC:
+  // el origen y los beneficiarios estan en la Hispanidad).
+  var DESTINO_REGIONES = ['Estados Unidos (mercado no hispano)', 'Resto de Europa', 'África', 'Asia', 'Oceanía'];
+  function countryGroupsHtml(name) {
+    var all = countryPickList();
+    var hisp = all.filter(function(c){ return HISPANIC_COUNTRIES.indexOf(c.v) !== -1; }).map(function(c){
+      return c.v === 'United States' ? { v:c.v, t:'Estados Unidos (mercado hispano)' } : c; });
+    var dest = all.filter(function(c){ return HISPANIC_COUNTRIES.indexOf(c.v) === -1; })
+      .concat(DESTINO_REGIONES.map(function(r){ return { v:r, t:r }; }));
+    // Un solo contenedor (los contadores y "seleccionar todos" lo recorren
+    // entero); los dos grupos se separan con un titulo a lo ancho.
+    var a = pickChips(name, hisp, homeCountryList()), b = pickChips(name, dest, []);
+    var inner = function(html) { return html.replace(/^<div class="pick-chips" data-pick="[^"]*">/, '').replace(/<\/div>$/, ''); };
+    return '<div class="pick-chips" data-pick="'+esc(name)+'">'
+      + '<div class="text-sm" style="flex-basis:100%;font-weight:700;margin:4px 0">Territorios hispanos <span class="text-muted" style="font-weight:500">(origen y beneficiarios)</span></div>'
+      + inner(a)
+      + '<div class="text-sm" style="flex-basis:100%;font-weight:700;margin:10px 0 4px">Destinos no hispanos <span class="text-muted" style="font-weight:500">(solo como destino)</span></div>'
+      + inner(b) + '</div>';
+  }
+
   function showNewProjectForm() {
-    // P2B Stage 0 Wizard - Step 1: Vision input
-    var html = '<h2 style="margin-bottom:8px">Nuevo Proyecto P2B</h2>';
-    html += '<p class="text-muted text-sm mb-16">Paso 1 de 2 -- Cuentanos tu vision. Claude redactara un plan de negocios completo que podras editar.</p>';
+    // Asistente P2B. Primero lo esencial (ficha HISPANOTEC v10), despues la vision.
+    var html = '<h2 style="margin-bottom:8px">Nuevo proyecto</h2>';
+    html += '<p class="text-muted text-sm mb-16">Cuéntanos tu visión. La IA redacta un plan de negocio completo que tú revisas, corriges y decides si publicar. La IA propone; tú decides.</p>';
     html += '<div id="newProjMsg"></div>';
     html += '<form id="newProjForm" class="form-grid">';
-    html += '<div class="form-group full"><label>Vision (50-1500 caracteres, ~2 parrafos)</label>';
+    html += '<div class="form-group full" style="background:var(--gray-50);border-radius:8px;padding:10px 12px"><label style="text-transform:none;font-size:14px"><input type="checkbox" name="confidencialidad" value="1"> Me comprometo a tratar como confidencial la información de otros proyectos y socios a la que acceda.</label></div>';
+    html += '<div class="form-group"><label>Tipo de proyecto</label><select name="project_type">'
+      + '<option value="empresarial">Empresarial</option><option value="institucional">Institucional</option>'
+      + '<option value="social">Social, cultural o formativo</option><option value="interno">Interno de la cámara</option></select></div>';
+    html += '<div class="form-group"><label>Qué quieres hacer</label><select name="modalidad">'
+      + '<option value="publicar_idea">Publicar la idea (gratis)</option><option value="pedir_validacion">Pedir la validación (equipo y presupuesto cerrados)</option></select></div>';
+    html += '<div class="form-group full"><label>Visión (50 a 1500 caracteres, unos dos párrafos)</label>';
+    html += '<div style="margin-bottom:6px"><label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Importar desde un documento (PDF, Word, PowerPoint, Excel o texto)<input type="file" id="npImport" accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md" style="display:none"></label> <span id="npImportMsg" class="text-sm text-muted"></span></div>';
     html += '<textarea name="vision" rows="6" required minlength="50" maxlength="1500" ';
-    html += 'placeholder="Parrafo 1: Que estas construyendo? Por que ahora?\nParrafo 2: Para quien es? Como escala a traves de la red de camaras?"></textarea></div>';
-    html += '<div class="form-group"><label>Nivel de Presupuesto</label><select name="budget_tier" required>';
-    html += '<option value="small">Pequeno ($50k-$200k)</option>';
-    html += '<option value="medium" selected>Mediano ($200k-$1M)</option>';
-    html += '<option value="large">Grande ($1M+)</option></select></div>';
-    html += '<div class="form-group full"><label>Sectores <span class="text-muted" style="text-transform:none;font-weight:500">(elige uno o varios)</span> <span id="npSecCount" class="pick-count"></span></label>'+'<button type="button" class="btn btn-outline btn-sm pick-all" id="npAllSec" style="margin:0 0 8px 0;padding:4px 12px;font-size:12px">Todos los sectores</button>'+pickChips('np_sectors', SECTORS.map(function(x){return {v:x.v,t:x.label};}), [])+'</div>';
+    html += 'placeholder="Párrafo 1: ¿Qué quieres construir y por qué ahora?\nPárrafo 2: ¿Para quién es y cómo crece a través de la red de la cámara?"></textarea></div>';
+    html += '<div class="form-group full"><label>Qué pides a la cámara</label><textarea name="que_pide" rows="2" maxlength="2000" placeholder="Socios, financiación, contactos institucionales, difusión..."></textarea></div>';
+    html += '<div class="form-group"><label>Nivel de presupuesto</label><select name="budget_tier" required>';
+    html += '<option value="small">Pequeño (50.000 a 200.000 USD)</option>';
+    html += '<option value="medium" selected>Mediano (200.000 USD a 1 millón)</option>';
+    html += '<option value="large">Grande (más de 1 millón USD)</option></select></div>';
+    html += '<div class="form-group"><label>Presupuesto estimado en euros <span class="text-muted" style="text-transform:none;font-weight:500">(opcional; sirve para calcular la aportación si pides la validación)</span></label><input type="number" name="presupuesto_eur" min="0" step="1000"></div>';
+    html += '<div class="form-group full"><label>Sectores <span class="text-muted" style="text-transform:none;font-weight:500">(elige uno o varios)</span> <span id="npSecCount" class="pick-count"></span></label>'+'<button type="button" class="btn btn-outline btn-sm pick-all" id="npAllSec" style="margin:0 0 8px 0;padding:4px 12px;font-size:12px">Todos los sectores</button>'+pickChips('np_sectors', SECTORS.map(function(x){return {v:x.v,t:x.label};}), [])
+      + '<input type="text" name="otros_sectores" maxlength="200" placeholder="Otros (escríbelo si no está en la lista)" style="margin-top:8px;width:100%"></div>';
     html += '<div class="form-group full"><label>Países <span class="text-muted" style="text-transform:none;font-weight:500">(elige uno o varios)</span> <span id="npCtyCount" class="pick-count"></span></label>'
       + '<button type="button" class="btn btn-outline btn-sm pick-all" id="npAllHisp" style="margin:0 0 8px 0;padding:4px 12px;font-size:12px">Todos los países hispanos</button>'
       + '<input type="search" id="npCtySearch" class="pick-search" placeholder="Buscar país..." autocomplete="off">'
-      + pickChips('np_countries', countryPickList(), homeCountryList())+'</div>';
-    html += '<div class="form-group full mt-12"><button type="submit" class="btn btn-primary" id="generateBtn">Generar Plan de Negocio con IA</button></div>';
+      + countryGroupsHtml('np_countries')+'</div>';
+    html += '<div class="form-group full"><label>¿Quién podrá ver el proyecto cuando lo publiques?</label><select name="visibility">'
+      + VIS_OPTS.map(function(o){ return '<option value="'+o[0]+'">'+esc(o[1])+'</option>'; }).join('') + '</select></div>';
+    html += '<div class="form-group full"><label>Conflicto de interés</label>'
+      + '<label style="text-transform:none;font-size:14px;display:block"><input type="radio" name="conflicto" value="no"> No tengo ningún conflicto de interés con este proyecto</label>'
+      + '<label style="text-transform:none;font-size:14px;display:block"><input type="radio" name="conflicto" value="si"> Sí, lo declaro:</label>'
+      + '<input type="text" name="conflicto_detalle" maxlength="1000" placeholder="Describe el conflicto" style="width:100%;margin-top:4px"></div>';
+    html += '<div class="form-group full"><label style="text-transform:none;font-size:14px"><input type="checkbox" name="exencion" value="1"> Entiendo que la cámara facilita la colaboración y no gestiona los fondos del proyecto, y la eximo de responsabilidad por las decisiones del equipo.</label></div>';
+    html += '<div class="form-group full mt-12"><button type="submit" class="btn btn-primary" id="generateBtn">Generar el plan de negocio con IA</button></div>';
     html += '</form>';
     openModal(html);
     wirePickChips('np_sectors', 'npSecCount');
@@ -3128,41 +3173,74 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     wirePickAll('npAllSec', 'np_sectors', null, 'Todos los sectores');
     wirePickAll('npAllHisp', 'np_countries', HISPANIC_COUNTRIES, 'Todos los países hispanos');
 
+    var imp = document.getElementById('npImport');
+    if (imp) imp.addEventListener('change', async function() {
+      var f = this.files && this.files[0]; if (!f) return;
+      var im = document.getElementById('npImportMsg');
+      im.textContent = 'Leyendo el documento...';
+      try {
+        var fd0 = new FormData(); fd0.append('file', f);
+        var r = await apiFetch('/projects/import-text', { method:'POST', body: fd0 });
+        if (r.success) {
+          var ta = document.querySelector('#newProjForm textarea[name="vision"]');
+          var t = r.data.text;
+          ta.value = t.length > 1500 ? t.slice(0, 1500) : t;
+          im.textContent = 'Texto importado ('+r.data.chars+' caracteres'+(t.length > 1500 ? '; se usaron los primeros 1500, resúmelo si hace falta' : '')+').';
+        } else im.textContent = r.error || 'No se pudo leer el documento.';
+      } catch (e) { im.textContent = 'No se pudo leer el documento.'; }
+      this.value = '';
+    });
+
     document.getElementById('newProjForm').addEventListener('submit', async function(ev) {
       ev.preventDefault();
       var fd = new FormData(this);
       var sectors = fd.getAll('np_sectors').filter(Boolean);
       var countries = fd.getAll('np_countries').filter(Boolean);
       var msgEl = document.getElementById('newProjMsg');
-      if (!sectors.length || !countries.length) {
-        if (msgEl) msgEl.innerHTML = '<div class="error-msg">Elige al menos un sector y al menos un país.</div>';
+      var otros = (fd.get('otros_sectores') || '').trim();
+      if ((!sectors.length && !otros) || !countries.length) {
+        if (msgEl) msgEl.innerHTML = '<div class="error-msg">Elige al menos un sector (o escribe uno en Otros) y al menos un país.</div>';
+        msgEl.scrollIntoView({ behavior:'smooth' });
         return;
       }
+      if (!fd.get('confidencialidad')) {
+        if (msgEl) msgEl.innerHTML = '<div class="error-msg">Para continuar acepta el compromiso de confidencialidad.</div>';
+        msgEl.scrollIntoView({ behavior:'smooth' });
+        return;
+      }
+      var conflicto = fd.get('conflicto');
       var body = {
         vision: fd.get('vision'),
-        sector: sectors[0],
-        sectors: sectors,
+        sector: sectors[0] || otros,
+        sectors: sectors.length ? sectors : [otros],
         budget_tier: fd.get('budget_tier'),
-        countries: countries
+        countries: countries,
+        visibility: fd.get('visibility'),
+        ficha: {
+          project_type: fd.get('project_type'), modalidad: fd.get('modalidad'),
+          que_pide: fd.get('que_pide') || '', presupuesto_eur: fd.get('presupuesto_eur') ? parseFloat(fd.get('presupuesto_eur')) : null,
+          confidencialidad_aceptada: !!fd.get('confidencialidad'), exencion_aceptada: !!fd.get('exencion'),
+          conflicto_interes: conflicto ? { respondido: true, tiene: conflicto === 'si', detalle: fd.get('conflicto_detalle') || '' } : { respondido: false },
+          otros_sectores: otros
+        }
       };
       var stopDrafting = showDraftingOverlay('Generando tu plan');
 
       try {
         var res = await apiFetch('/projects/draft', { method:'POST', body:JSON.stringify(body) });
         if (res.success) {
-          // Cadena: tras redactar el plan, corre el agente AI Score (IRS) sobre el
-          // proyecto recien creado para que el plan nazca ya calificado.
+          // Tras redactar el plan se calcula el AI Score (IRS) del proyecto.
           var st = document.getElementById('draftStatus');
-          if (st) st.textContent = 'Calculando AI Score de inversion...';
+          if (st) st.textContent = 'Calculando el AI Score...';
           try {
             await apiFetch('/projects/'+res.data.project_id+'/compute-irs', { method:'POST', body: JSON.stringify({ useAi: true }) });
           } catch (scoreErr) { /* el plan ya existe; el AI Score puede recalcularse desde el detalle */ }
           stopDrafting(true);
           loadProjects();
-          showPlanEditor(res.data.project_id, res.data.plan_json);
+          showPlanEditor(res.data.project_id, res.data.plan_json, { status:'draft' });
         } else {
           stopDrafting(false);
-          openModal('<div class="error-msg">'+(res.error||'Error al generar el plan')+'</div>'
+          openModal('<div class="error-msg">'+esc(res.error||'Error al generar el plan')+'</div>'
             + '<div style="margin-top:12px"><button class="btn btn-outline" id="draftBackBtn">Volver</button></div>');
           var bk = document.getElementById('draftBackBtn');
           if (bk) bk.addEventListener('click', showNewProjectForm);
@@ -3180,16 +3258,16 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
   // Overlay con barra de progreso mientras la IA redacta el plan.
   function showDraftingOverlay(title) {
     var statuses = [
-      'Analizando tu vision...',
+      'Analizando tu visión...',
       'Investigando el mercado...',
-      'Estructurando los hitos...',
+      'Ordenando los hitos...',
       'Identificando roles necesarios...',
       'Finalizando el plan...'
     ];
     var html = ''
       + '<div style="text-align:center;padding:24px 8px">'
       +   '<h2 style="margin:0 0 8px 0">'+esc(title)+'</h2>'
-      +   '<p class="text-muted" style="margin:0 0 24px 0">Esto suele tomar 15-30 segundos. Por favor no cierres esta ventana.</p>'
+      +   '<p class="text-muted" style="margin:0 0 24px 0">Suele tardar entre 15 y 30 segundos. No cierres esta ventana.</p>'
       +   '<div style="background:var(--gray-200);border-radius:8px;height:12px;overflow:hidden;margin:0 0 12px 0">'
       +     '<div id="draftBar" style="background:var(--primary);height:100%;width:0%;transition:width 0.6s ease-out;border-radius:8px"></div>'
       +   '</div>'
@@ -3216,14 +3294,84 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var bar = document.getElementById('draftBar');
       if (bar) bar.style.width = success ? '100%' : (progress + '%');
       var st = document.getElementById('draftStatus');
-      if (st) st.textContent = success ? 'Listo!' : '';
+      if (st) st.textContent = success ? '¡Listo!' : '';
     };
   }
 
-  function showPlanEditor(projectId, planJson) {
+  function showPlanEditor(projectId, planJson, opts) {
     window._currentDraftPlan = JSON.parse(JSON.stringify(planJson));
     window._currentDraftProjectId = projectId;
+    window._currentDraftStatus = (opts && opts.status) || 'draft';
+    window._currentDraftChanges = [];
     renderPlanEditor();
+    peRunCheck();
+  }
+
+  // ---- Revision de coherencia y guardado automatico del editor ----------
+  var _peAutoTimer = null, _peCheckTimer = null, _peDirty = false, _peRev = 0;
+  function peMarkDirty() {
+    _peDirty = true; _peRev++;
+    var st = document.getElementById('peAutoState');
+    if (st) st.textContent = 'Cambios sin guardar';
+    clearTimeout(_peCheckTimer); _peCheckTimer = setTimeout(peRunCheck, 1200);
+    if (window._currentDraftStatus === 'draft') { clearTimeout(_peAutoTimer); _peAutoTimer = setTimeout(peAutosave, 4000); }
+  }
+  async function peAutosave() {
+    if (!_peDirty || window._currentDraftStatus !== 'draft') return;
+    var pid = window._currentDraftProjectId;
+    var st = document.getElementById('peAutoState');
+    var rev = _peRev;
+    try {
+      var r = await apiFetch('/projects/'+pid+'/plan', { method:'PUT', body:JSON.stringify({ plan_json: window._currentDraftPlan, autosave: true }) });
+      if (r.success) {
+        // Si se escribio algo mientras viajaba la peticion, no se pisa: lo
+        // nuevo sigue marcado como pendiente y se guarda en la siguiente vuelta.
+        if (rev !== _peRev) { clearTimeout(_peAutoTimer); _peAutoTimer = setTimeout(peAutosave, 1500); return; }
+        _peDirty = false;
+        if (st) st.textContent = 'Guardado automáticamente ' + new Date().toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
+        if (r.plan_json) peApplyServerPlan(r.plan_json, r.changes, r.coherence);
+      } else if (st) st.textContent = 'No se pudo guardar: ' + (r.error || 'error');
+    } catch (e) { if (st) st.textContent = 'Sin conexión: los cambios siguen en pantalla'; }
+  }
+  // El servidor recalcula hitos e ingresos. Si cambio algo, se repinta el
+  // editor con sus valores y se dice que cambio.
+  function peApplyServerPlan(plan, changes, coh) {
+    var cur = window._currentDraftPlan;
+    var structural = JSON.stringify((plan.timeline_milestones||[]).map(function(m){return m.month;})) !== JSON.stringify((cur.timeline_milestones||[]).map(function(m){return m.month;}))
+      || ((plan.revenue_model||{}).year1_revenue_estimate_usd !== (cur.revenue_model||{}).year1_revenue_estimate_usd)
+      || ((plan.revenue_model||{}).year3_revenue_estimate_usd !== (cur.revenue_model||{}).year3_revenue_estimate_usd)
+      || ((plan.revenue_model||{}).revenue_basis !== (cur.revenue_model||{}).revenue_basis);
+    window._currentDraftPlan = plan;
+    if (changes && changes.length) window._currentDraftChanges = changes;
+    if (structural) { var y = (document.querySelector('.modal-body')||{}).scrollTop; renderPlanEditor(); var mb = document.querySelector('.modal-body'); if (mb && y) mb.scrollTop = y; }
+    if (coh) peShowCoherence(coh);
+  }
+  async function peRunCheck() {
+    var pid = window._currentDraftProjectId;
+    try {
+      var r = await apiFetch('/projects/'+pid+'/check', { method:'POST', body:JSON.stringify({ plan_json: window._currentDraftPlan }) });
+      if (r.success) { peShowCoherence(r.data.coherence, r.data.changes); }
+    } catch (e) { /* la revision es una ayuda; si falla no bloquea editar */ }
+  }
+  function peShowCoherence(coh, pending) {
+    var el = document.getElementById('planCoh');
+    if (!el || !coh) return;
+    var h = '';
+    if (coh.errors.length) {
+      h += '<div class="error-msg" style="margin:0 0 6px"><strong>Antes de publicar hay que completar:</strong><ul style="margin:4px 0 0 18px">'
+        + coh.errors.map(function(e){ return '<li>'+esc(e.msg)+'</li>'; }).join('') + '</ul></div>';
+    }
+    if (coh.warnings.length) {
+      h += '<div style="background:#fff8e1;border:1px solid #ffe082;border-radius:6px;padding:8px 10px;font-size:13px;margin:0 0 6px"><strong>Revisa:</strong><ul style="margin:4px 0 0 18px">'
+        + coh.warnings.map(function(w){ return '<li>'+esc(w.msg)+'</li>'; }).join('') + '</ul></div>';
+    }
+    var ch = (pending && pending.length) ? pending : (window._currentDraftChanges || []);
+    if (ch.length) {
+      h += '<div style="background:#e8f5e9;border:1px solid #a5d6a7;border-radius:6px;padding:8px 10px;font-size:13px"><strong>Recalculado por la plataforma'+(pending&&pending.length?' al guardar':'')+':</strong><ul style="margin:4px 0 0 18px">'
+        + ch.map(function(c){ return '<li>'+esc(c)+'</li>'; }).join('') + '</ul></div>';
+    }
+    if (!h) h = '<div class="success-msg" style="margin:0">El plan es coherente.'+(coh.horizon_months?' Duración: '+coh.horizon_months+' meses.':'')+'</div>';
+    el.innerHTML = h;
   }
 
   // Helper: edit-everything builders
@@ -3235,7 +3383,12 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
   function peTextArea(path, val, rows) {
     return '<textarea data-pe-path="'+esc(path)+'" rows="'+(rows||3)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px;resize:vertical;font-family:inherit">'+esc(val||'')+'</textarea>';
   }
-  function peNumberInput(path, val) {
+  function peNumberInput(path, val, opts) {
+    // nullable: un campo vacio queda vacio (null), no se convierte en 0. Asi
+    // un dato que el promotor no ha dado nunca entra en una cuenta como cero.
+    if (opts && opts.nullable) {
+      return '<input type="number" data-pe-path="'+esc(path)+'" data-pe-type="numnull" value="'+(val===null||val===undefined||val===''?'':esc(val))+'" placeholder="sin dato" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">';
+    }
     return '<input type="number" data-pe-path="'+esc(path)+'" data-pe-type="number" value="'+(val||0)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">';
   }
   function peCheckbox(path, val, label) {
@@ -3259,41 +3412,65 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
   function renderPlanEditor() {
     var p = window._currentDraftPlan;
     var pid = window._currentDraftProjectId;
+    var isDraft = window._currentDraftStatus === 'draft';
     var h = '<div style="position:sticky;top:0;background:var(--white);padding-bottom:12px;border-bottom:1px solid var(--gray-200);margin:-28px -28px 16px;padding:20px 28px 12px;z-index:5;">';
-    h += '<div class="flex-between"><h2 style="margin:0">Business Plan Editor</h2>';
-    h += '<div><button class="btn btn-outline btn-sm" id="savePlanBtn">Save Draft</button> ';
-    h += '<button class="btn btn-primary btn-sm" id="publishPlanBtn" style="background:#28a745">Publish Plan</button></div></div>';
-    h += '<p class="text-muted text-sm" style="margin-top:6px">Edit every field below. Click <strong>Save Draft</strong> to keep changes private. Click <strong>Publish Plan</strong> when ready to share with the chamber.</p>';
+    h += '<div class="flex-between" style="flex-wrap:wrap;gap:8px"><h2 style="margin:0">Editor del plan de negocio</h2>';
+    h += '<div><button class="btn btn-outline btn-sm" id="savePlanBtn">'+(isDraft?'Guardar borrador':'Guardar cambios')+'</button> ';
+    if (isDraft) h += '<button class="btn btn-primary btn-sm" id="publishPlanBtn" style="background:#28a745">Publicar plan</button>';
+    h += '</div></div>';
+    h += '<p class="text-muted text-sm" style="margin-top:6px">'+(isDraft
+      ? 'La IA propone el plan; tú decides. Todo se guarda solo mientras escribes y sigue privado hasta que pulses <strong>Publicar plan</strong>.'
+      : 'El plan ya está publicado. Cada vez que guardes, la versión anterior queda en el historial y el equipo puede consultarla.')
+      +' <span id="peAutoState" class="text-sm" style="margin-left:6px;color:var(--gray-600)"></span></p>';
     h += '<div id="planMsg" style="margin-top:8px"></div></div>';
+    h += '<div id="planCoh" style="margin:0 0 12px"></div>';
+
+    // === Vision original (siempre a la vista) + regenerar (max 3) ===
+    var org = p.__origen || null;
+    if (org && org.vision) {
+      var used = parseInt(p.__regeneraciones || 0, 10) || 0;
+      var vh = '<p class="text-sm text-muted" style="margin:0 0 6px">Esto es lo que escribiste al crear el proyecto. '+(isDraft?'Puedes corregirlo y volver a generar el plan ('+(3-used)+' de 3 intentos restantes). El plan actual quedará guardado en el historial.':'')+'</p>';
+      if (isDraft && used < 3) {
+        vh += '<textarea id="peVision" rows="5" maxlength="1500" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px;font-family:inherit">'+esc(org.vision)+'</textarea>';
+        vh += '<button type="button" class="btn btn-outline btn-sm" id="peRegenBtn" style="margin-top:6px">Volver a generar el plan con esta visión</button>';
+      } else {
+        vh += '<div style="white-space:pre-wrap;font-size:13px;background:var(--gray-50);padding:8px;border-radius:6px">'+esc(org.vision)+'</div>';
+      }
+      h += planSection('Visión original del promotor', vh);
+    }
 
     // === Title ===
-    h += planSection('Title', peTextInput('title', p.title));
+    h += planSection('Título', peTextInput('title', p.title));
 
     // === Resumen Ejecutivo ===
-    h += planSection('Resumen Ejecutivo', peTextArea('executive_summary', p.executive_summary, 4));
+    h += planSection('Resumen ejecutivo', peTextArea('executive_summary', p.executive_summary, 4));
 
     // === Problem & Market ===
     if (p.problem_market) {
       var pm = p.problem_market;
-      var pmh = '<label class="text-sm" style="font-weight:600">Problem Statement</label>'+peTextArea('problem_market.problem_statement', pm.problem_statement, 3);
+      var pmh = '<label class="text-sm" style="font-weight:600">Problema</label>'+peTextArea('problem_market.problem_statement', pm.problem_statement, 3);
       pmh += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">';
       pmh += '<div><label class="text-sm" style="font-weight:600">TAM (USD)</label>'+peNumberInput('problem_market.tam_usd', pm.tam_usd)+'</div>';
       pmh += '<div><label class="text-sm" style="font-weight:600">SAM (USD)</label>'+peNumberInput('problem_market.sam_usd', pm.sam_usd)+'</div>';
       pmh += '<div><label class="text-sm" style="font-weight:600">SOM (USD)</label>'+peNumberInput('problem_market.som_usd', pm.som_usd)+'</div>';
       pmh += '</div>';
-      pmh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Target Segments</label>';
+      pmh += '<details style="margin-top:6px"><summary class="text-sm" style="cursor:pointer;color:var(--primary)">Qué significan y de dónde salen</summary><div class="text-sm text-muted" style="padding:6px 0">'
+        + '<strong>TAM</strong>: todo el mercado posible. <strong>SAM</strong>: la parte a la que el proyecto puede llegar con su oferta y sus países. <strong>SOM</strong>: lo que de forma realista puede captar. Debe cumplirse TAM &ge; SAM &ge; SOM.<br>'
+        + esc(pm.basis || 'Cifras introducidas por el promotor.') + '</div></details>';
+      pmh += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Fuente o base de las cifras</label>'+peTextInput('problem_market.basis', pm.basis);
+      pmh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Segmentos objetivo</label>';
       pmh += peStringArrayList('problem_market.target_segments', pm.target_segments)+'</div>';
-      h += planSection('Problem & Market', pmh);
+      h += planSection('Problema y mercado', pmh);
     }
 
     // === Solution ===
     if (p.solution) {
-      var sh = '<label class="text-sm" style="font-weight:600">Description</label>'+peTextArea('solution.description', p.solution.description, 3);
-      sh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Diferenciadores Clave</label>';
+      var sh = '<label class="text-sm" style="font-weight:600">Descripción</label>'+peTextArea('solution.description', p.solution.description, 3);
+      sh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Diferenciadores clave</label>';
       sh += peStringArrayList('solution.key_differentiators', p.solution.key_differentiators)+'</div>';
-      sh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Tech Stack / Methodology</label>';
+      sh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Tecnología o metodología</label>';
       sh += peStringArrayList('solution.tech_stack_or_methodology', p.solution.tech_stack_or_methodology)+'</div>';
-      h += planSection('Solution', sh);
+      h += planSection('Solución', sh);
     }
 
     // === Go-to-Market ===
@@ -3301,57 +3478,62 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var gtm = p.go_to_market;
       var gh = '';
       // Phases
-      gh += '<label class="text-sm" style="font-weight:600">Phases</label>';
+      gh += '<label class="text-sm" style="font-weight:600">Fases</label>';
       gh += '<div data-pe-arr-list="go_to_market.phases">';
       (gtm.phases||[]).forEach(function(ph, i) {
         gh += '<div data-pe-arr-row="go_to_market.phases.'+i+'" style="border:1px solid var(--gray-200);border-radius:6px;padding:8px;margin-bottom:6px">';
         gh += '<div style="display:flex;gap:6px;margin-bottom:4px">';
-        gh += '<div style="flex:2"><label class="text-sm">Name</label>'+peTextInput('go_to_market.phases.'+i+'.name', ph.name)+'</div>';
-        gh += '<div style="flex:1"><label class="text-sm">Months</label>'+peNumberInput('go_to_market.phases.'+i+'.duration_months', ph.duration_months)+'</div>';
+        gh += '<div style="flex:2"><label class="text-sm">Nombre</label>'+peTextInput('go_to_market.phases.'+i+'.name', ph.name)+'</div>';
+        gh += '<div style="flex:1"><label class="text-sm">Meses</label>'+peNumberInput('go_to_market.phases.'+i+'.duration_months', ph.duration_months)+'</div>';
         gh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="go_to_market.phases.'+i+'" style="align-self:end;height:32px">x</button>';
         gh += '</div>';
-        gh += '<label class="text-sm">Activities</label>'+peStringArrayList('go_to_market.phases.'+i+'.activities', ph.activities);
+        gh += '<label class="text-sm">Actividades</label>'+peStringArrayList('go_to_market.phases.'+i+'.activities', ph.activities);
         gh += '</div>';
       });
-      gh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="go_to_market.phases" data-pe-add-type="phase" style="margin-bottom:8px">+ Add phase</button>';
+      gh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="go_to_market.phases" data-pe-add-type="phase" style="margin-bottom:8px">+ Añadir fase</button>';
 
       // Channel strategy
-      gh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Estrategia de Canal</label>'+peTextArea('go_to_market.channel_strategy', gtm.channel_strategy, 2)+'</div>';
+      gh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Estrategia de canales</label>'+peTextArea('go_to_market.channel_strategy', gtm.channel_strategy, 2)+'</div>';
 
       // Regional priorities
-      gh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Regional Priorities</label>';
+      gh += '<div style="margin-top:8px"><label class="text-sm" style="font-weight:600">Prioridades regionales</label>';
       gh += '<div data-pe-arr-list="go_to_market.regional_priorities">';
       (gtm.regional_priorities||[]).forEach(function(r, i) {
         gh += '<div data-pe-arr-row="go_to_market.regional_priorities.'+i+'" style="border:1px solid var(--gray-200);border-radius:6px;padding:8px;margin-bottom:6px;display:flex;gap:6px">';
-        gh += '<div style="flex:1"><label class="text-sm">Region</label>'+peTextInput('go_to_market.regional_priorities.'+i+'.region', r.region)+'</div>';
-        gh += '<div style="flex:2"><label class="text-sm">Rationale</label>'+peTextInput('go_to_market.regional_priorities.'+i+'.rationale', r.rationale)+'</div>';
+        gh += '<div style="flex:1"><label class="text-sm">Región</label>'+peTextInput('go_to_market.regional_priorities.'+i+'.region', r.region)+'</div>';
+        gh += '<div style="flex:2"><label class="text-sm">Motivo</label>'+peTextInput('go_to_market.regional_priorities.'+i+'.rationale', r.rationale)+'</div>';
         gh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="go_to_market.regional_priorities.'+i+'" style="align-self:end;height:32px">x</button>';
         gh += '</div>';
       });
-      gh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="go_to_market.regional_priorities" data-pe-add-type="region">+ Add region</button></div>';
+      gh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="go_to_market.regional_priorities" data-pe-add-type="region">+ Añadir región</button></div>';
 
-      h += planSection('Go-to-Market', gh);
+      h += planSection('Salida al mercado', gh);
     }
 
     // === Modelo de Ingresos ===
     if (p.revenue_model) {
       var rm = p.revenue_model;
-      var rh = '<label class="text-sm" style="font-weight:600">Niveles de Precio</label>';
+      var rh = '<label class="text-sm" style="font-weight:600">Niveles de precio</label>';
       rh += '<div data-pe-arr-list="revenue_model.pricing_tiers">';
       (rm.pricing_tiers||[]).forEach(function(t, i) {
-        rh += '<div data-pe-arr-row="revenue_model.pricing_tiers.'+i+'" style="display:grid;grid-template-columns:2fr 1fr 1fr 32px;gap:6px;margin-bottom:4px">';
-        rh += '<div><label class="text-sm">Name</label>'+peTextInput('revenue_model.pricing_tiers.'+i+'.name', t.name)+'</div>';
-        rh += '<div><label class="text-sm">Price (USD)</label>'+peNumberInput('revenue_model.pricing_tiers.'+i+'.price_usd', t.price_usd)+'</div>';
-        rh += '<div><label class="text-sm">Period</label>'+peTextInput('revenue_model.pricing_tiers.'+i+'.period', t.period)+'</div>';
+        rh += '<div data-pe-arr-row="revenue_model.pricing_tiers.'+i+'" class="pe-tier-row" style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr 32px;gap:6px;margin-bottom:4px">';
+        rh += '<div><label class="text-sm">Nombre</label>'+peTextInput('revenue_model.pricing_tiers.'+i+'.name', t.name)+'</div>';
+        rh += '<div><label class="text-sm">Precio (USD)</label>'+peNumberInput('revenue_model.pricing_tiers.'+i+'.price_usd', t.price_usd)+'</div>';
+        rh += '<div><label class="text-sm">Periodo</label>'+peSelect('revenue_model.pricing_tiers.'+i+'.period', t.period, ['mensual','trimestral','anual','pago único'].concat(['mensual','trimestral','anual','pago único'].indexOf(t.period)===-1 && t.period ? [t.period] : []))+'</div>';
+        rh += '<div><label class="text-sm">Clientes año 1</label>'+peNumberInput('revenue_model.pricing_tiers.'+i+'.units_year1', t.units_year1, {nullable:true})+'</div>';
+        rh += '<div><label class="text-sm">Clientes año 3</label>'+peNumberInput('revenue_model.pricing_tiers.'+i+'.units_year3', t.units_year3, {nullable:true})+'</div>';
         rh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="revenue_model.pricing_tiers.'+i+'" style="align-self:end;height:32px">x</button>';
         rh += '</div>';
       });
-      rh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="revenue_model.pricing_tiers" data-pe-add-type="pricing_tier" style="margin-bottom:8px">+ Add tier</button>';
+      rh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="revenue_model.pricing_tiers" data-pe-add-type="pricing_tier" style="margin-bottom:8px">+ Añadir nivel</button>';
       rh += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">';
-      rh += '<div><label class="text-sm" style="font-weight:600">Year 1 Revenue (USD)</label>'+peNumberInput('revenue_model.year1_revenue_estimate_usd', rm.year1_revenue_estimate_usd)+'</div>';
-      rh += '<div><label class="text-sm" style="font-weight:600">Year 3 Revenue (USD)</label>'+peNumberInput('revenue_model.year3_revenue_estimate_usd', rm.year3_revenue_estimate_usd)+'</div>';
+      rh += '<div><label class="text-sm" style="font-weight:600">Ingresos año 1 (USD)</label>'+peNumberInput('revenue_model.year1_revenue_estimate_usd', rm.year1_revenue_estimate_usd)+'</div>';
+      rh += '<div><label class="text-sm" style="font-weight:600">Ingresos año 3 (USD)</label>'+peNumberInput('revenue_model.year3_revenue_estimate_usd', rm.year3_revenue_estimate_usd)+'</div>';
       rh += '</div>';
-      h += planSection('Modelo de Ingresos', rh);
+      rh += '<p class="text-muted text-sm" style="margin:8px 0 0">'+(rm.revenue_basis==='calculado'
+        ? 'Ingresos <strong>calculados</strong>: precio x clientes x periodos al año, por cada nivel. Cambia los precios o los clientes y se recalculan al guardar.'
+        : 'Ingresos <strong>declarados</strong>. Si indicas los clientes de cada nivel en el año 1 y el año 3, la plataforma los calcula sola.')+'</p>';
+      h += planSection('Modelo de ingresos', rh);
     }
 
     // === Team Roles Required ===
@@ -3360,19 +3542,19 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       p.team_roles_required.forEach(function(r, i) {
         th += '<div data-pe-arr-row="team_roles_required.'+i+'" style="border:1px solid var(--gray-200);border-left:3px solid '+(r.must_have?'var(--red)':'#999')+';border-radius:6px;padding:10px;margin-bottom:8px">';
         th += '<div style="display:flex;gap:6px;align-items:start;margin-bottom:6px">';
-        th += '<div style="flex:1"><label class="text-sm" style="font-weight:600">Role Title</label>'+peTextInput('team_roles_required.'+i+'.role_title', r.role_title)+'</div>';
-        th += '<div style="flex:0 0 90px"><label class="text-sm">Commit %</label>'+peNumberInput('team_roles_required.'+i+'.commitment_pct', r.commitment_pct)+'</div>';
-        th += '<div style="flex:0 0 110px;align-self:end;padding-bottom:4px">'+peCheckbox('team_roles_required.'+i+'.must_have', r.must_have, 'Must-have')+'</div>';
+        th += '<div style="flex:1"><label class="text-sm" style="font-weight:600">Nombre del perfil</label>'+peTextInput('team_roles_required.'+i+'.role_title', r.role_title)+'</div>';
+        th += '<div style="flex:0 0 90px"><label class="text-sm">Dedicación %</label>'+peNumberInput('team_roles_required.'+i+'.commitment_pct', r.commitment_pct)+'</div>';
+        th += '<div style="flex:0 0 110px;align-self:end;padding-bottom:4px">'+peCheckbox('team_roles_required.'+i+'.must_have', r.must_have, 'Imprescindible')+'</div>';
         th += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="team_roles_required.'+i+'" style="align-self:end;height:32px">x</button>';
         th += '</div>';
-        th += '<label class="text-sm" style="font-weight:600">Responsibilities</label>'+peStringArrayList('team_roles_required.'+i+'.responsibilities', r.responsibilities);
-        th += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Required Skills</label>'+peStringArrayList('team_roles_required.'+i+'.required_skills', r.required_skills);
-        th += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Preferred Sectors</label>'+peStringArrayList('team_roles_required.'+i+'.preferred_sectors', r.preferred_sectors);
-        th += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Preferred Regions</label>'+peStringArrayList('team_roles_required.'+i+'.preferred_regions', r.preferred_regions);
+        th += '<label class="text-sm" style="font-weight:600">Responsabilidades</label>'+peStringArrayList('team_roles_required.'+i+'.responsibilities', r.responsibilities);
+        th += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Habilidades requeridas</label>'+peStringArrayList('team_roles_required.'+i+'.required_skills', r.required_skills);
+        th += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Sectores preferidos</label>'+peStringArrayList('team_roles_required.'+i+'.preferred_sectors', r.preferred_sectors);
+        th += '<label class="text-sm" style="font-weight:600;margin-top:6px;display:block">Regiones preferidas</label>'+peStringArrayList('team_roles_required.'+i+'.preferred_regions', r.preferred_regions);
         th += '</div>';
       });
-      th += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="team_roles_required" data-pe-add-type="role">+ Add role</button>';
-      h += planSection('Team Roles Required ('+p.team_roles_required.length+')', th);
+      th += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="team_roles_required" data-pe-add-type="role">+ Añadir perfil</button>';
+      h += planSection('Perfiles del equipo ('+p.team_roles_required.length+')', th);
     }
 
     // === Desglose del Presupuesto ===
@@ -3380,16 +3562,16 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var bh = '<div data-pe-arr-list="budget_breakdown">';
       p.budget_breakdown.forEach(function(b, i) {
         bh += '<div data-pe-arr-row="budget_breakdown.'+i+'" style="display:grid;grid-template-columns:2fr 2fr 1fr 32px;gap:6px;margin-bottom:4px">';
-        bh += '<div><label class="text-sm">Category</label>'+peTextInput('budget_breakdown.'+i+'.category', b.category)+'</div>';
-        bh += '<div><label class="text-sm">Phase</label>'+peTextInput('budget_breakdown.'+i+'.phase', b.phase)+'</div>';
-        bh += '<div><label class="text-sm">Amount (USD)</label>'+peNumberInput('budget_breakdown.'+i+'.amount_usd', b.amount_usd)+'</div>';
+        bh += '<div><label class="text-sm">Partida</label>'+peTextInput('budget_breakdown.'+i+'.category', b.category)+'</div>';
+        bh += '<div><label class="text-sm">Fase</label>'+peTextInput('budget_breakdown.'+i+'.phase', b.phase)+'</div>';
+        bh += '<div><label class="text-sm">Importe (USD)</label>'+peNumberInput('budget_breakdown.'+i+'.amount_usd', b.amount_usd)+'</div>';
         bh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="budget_breakdown.'+i+'" style="align-self:end;height:32px">x</button>';
         bh += '</div>';
       });
-      bh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="budget_breakdown" data-pe-add-type="budget">+ Add line item</button>';
+      bh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="budget_breakdown" data-pe-add-type="budget">+ Añadir partida</button>';
       var tot = p.budget_breakdown.reduce(function(s,b){return s+(parseFloat(b.amount_usd)||0);},0);
       bh += '<div style="margin-top:8px;font-weight:700;text-align:right">Current total: $'+Number(tot).toLocaleString()+'</div>';
-      h += planSection('Desglose del Presupuesto', bh);
+      h += planSection('Desglose del presupuesto', bh);
     }
 
     // === Hitos del Cronograma ===
@@ -3397,14 +3579,14 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var mh = '<div data-pe-arr-list="timeline_milestones">';
       p.timeline_milestones.forEach(function(m, i) {
         mh += '<div data-pe-arr-row="timeline_milestones.'+i+'" style="border:1px solid var(--gray-200);border-radius:6px;padding:8px;margin-bottom:6px;display:grid;grid-template-columns:80px 1fr 32px;gap:6px">';
-        mh += '<div><label class="text-sm">Month</label>'+peNumberInput('timeline_milestones.'+i+'.month', m.month)+'</div>';
-        mh += '<div><label class="text-sm">Milestone</label>'+peTextInput('timeline_milestones.'+i+'.milestone', m.milestone)+
-              '<label class="text-sm" style="margin-top:4px;display:block">Deliverable</label>'+peTextArea('timeline_milestones.'+i+'.deliverable', m.deliverable, 2)+'</div>';
+        mh += '<div><label class="text-sm">Mes</label>'+peNumberInput('timeline_milestones.'+i+'.month', m.month)+'</div>';
+        mh += '<div><label class="text-sm">Hito</label>'+peTextInput('timeline_milestones.'+i+'.milestone', m.milestone)+
+              '<label class="text-sm" style="margin-top:4px;display:block">Entregable</label>'+peTextArea('timeline_milestones.'+i+'.deliverable', m.deliverable, 2)+'</div>';
         mh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="timeline_milestones.'+i+'" style="align-self:start;height:32px">x</button>';
         mh += '</div>';
       });
-      mh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="timeline_milestones" data-pe-add-type="milestone">+ Add milestone</button>';
-      h += planSection('Hitos del Cronograma', mh);
+      mh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="timeline_milestones" data-pe-add-type="milestone">+ Añadir hito</button>';
+      h += planSection('Hitos del cronograma', mh);
     }
 
     // === Risks ===
@@ -3413,15 +3595,15 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       p.risks.forEach(function(r, i) {
         rkh += '<div data-pe-arr-row="risks.'+i+'" style="border:1px solid var(--gray-200);border-radius:6px;padding:8px;margin-bottom:6px">';
         rkh += '<div style="display:flex;gap:6px;align-items:start">';
-        rkh += '<div style="flex:2"><label class="text-sm">Risk</label>'+peTextInput('risks.'+i+'.risk', r.risk)+'</div>';
-        rkh += '<div style="flex:0 0 110px"><label class="text-sm">Likelihood</label>'+peSelect('risks.'+i+'.likelihood', r.likelihood||'medium', ['low','medium','high'])+'</div>';
+        rkh += '<div style="flex:2"><label class="text-sm">Riesgo</label>'+peTextInput('risks.'+i+'.risk', r.risk)+'</div>';
+        rkh += '<div style="flex:0 0 110px"><label class="text-sm">Probabilidad</label>'+peSelect('risks.'+i+'.likelihood', r.likelihood||'medium', ['low','medium','high'])+'</div>';
         rkh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="risks.'+i+'" style="align-self:end;height:32px">x</button>';
         rkh += '</div>';
-        rkh += '<label class="text-sm" style="margin-top:4px;display:block">Mitigation</label>'+peTextArea('risks.'+i+'.mitigation', r.mitigation, 2);
+        rkh += '<label class="text-sm" style="margin-top:4px;display:block">Mitigación</label>'+peTextArea('risks.'+i+'.mitigation', r.mitigation, 2);
         rkh += '</div>';
       });
-      rkh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="risks" data-pe-add-type="risk">+ Add risk</button>';
-      h += planSection('Risks', rkh);
+      rkh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="risks" data-pe-add-type="risk">+ Añadir riesgo</button>';
+      h += planSection('Riesgos', rkh);
     }
 
     // === KPIs de Exito ===
@@ -3429,14 +3611,14 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var kh = '<div data-pe-arr-list="success_kpis">';
       p.success_kpis.forEach(function(k, i) {
         kh += '<div data-pe-arr-row="success_kpis.'+i+'" style="display:grid;grid-template-columns:2fr 2fr 1fr 32px;gap:6px;margin-bottom:4px">';
-        kh += '<div><label class="text-sm">KPI</label>'+peTextInput('success_kpis.'+i+'.kpi', k.kpi)+'</div>';
-        kh += '<div><label class="text-sm">Target</label>'+peTextInput('success_kpis.'+i+'.target', k.target)+'</div>';
-        kh += '<div><label class="text-sm">Period</label>'+peTextInput('success_kpis.'+i+'.measurement_period', k.measurement_period)+'</div>';
+        kh += '<div><label class="text-sm">Indicador</label>'+peTextInput('success_kpis.'+i+'.kpi', k.kpi)+'</div>';
+        kh += '<div><label class="text-sm">Meta</label>'+peTextInput('success_kpis.'+i+'.target', k.target)+'</div>';
+        kh += '<div><label class="text-sm">Periodo</label>'+peTextInput('success_kpis.'+i+'.measurement_period', k.measurement_period)+'</div>';
         kh += '<button type="button" class="btn btn-outline btn-sm" data-pe-remove="success_kpis.'+i+'" style="align-self:end;height:32px">x</button>';
         kh += '</div>';
       });
-      kh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="success_kpis" data-pe-add-type="kpi">+ Add KPI</button>';
-      h += planSection('KPIs de Exito', kh);
+      kh += '</div><button type="button" class="btn btn-outline btn-sm" data-pe-add="success_kpis" data-pe-add-type="kpi">+ Añadir indicador</button>';
+      h += planSection('Indicadores de éxito', kh);
     }
 
     openModal(h);
@@ -3465,18 +3647,22 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         var t = this.dataset.peType;
         var v;
         if (t === 'number') v = parseFloat(this.value) || 0;
+        else if (t === 'numnull') v = this.value === '' ? null : (parseFloat(this.value) || 0);
         else if (t === 'bool') v = this.checked;
         else v = this.value;
         setByPath(window._currentDraftPlan, path, v);
+        peMarkDirty();
       });
       el.addEventListener('change', function() {
         var path = this.dataset.pePath;
         var t = this.dataset.peType;
         var v;
         if (t === 'number') v = parseFloat(this.value) || 0;
+        else if (t === 'numnull') v = this.value === '' ? null : (parseFloat(this.value) || 0);
         else if (t === 'bool') v = this.checked;
         else v = this.value;
         setByPath(window._currentDraftPlan, path, v);
+        peMarkDirty();
       });
     });
 
@@ -3488,10 +3674,10 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         var newItem;
         switch (type) {
           case 'string': newItem = ''; break;
-          case 'phase': newItem = { name: 'New phase', duration_months: 1, activities: [] }; break;
+          case 'phase': newItem = { name: 'Nueva fase', duration_months: 1, activities: [] }; break;
           case 'region': newItem = { region: '', rationale: '' }; break;
-          case 'pricing_tier': newItem = { name: '', price_usd: 0, period: 'monthly' }; break;
-          case 'role': newItem = { role_title: 'New Role', responsibilities: [], required_skills: [], preferred_sectors: [], preferred_regions: [], commitment_pct: 50, must_have: false }; break;
+          case 'pricing_tier': newItem = { name: '', price_usd: 0, period: 'mensual', units_year1: null, units_year3: null }; break;
+          case 'role': newItem = { role_title: 'Nuevo perfil', responsibilities: [], required_skills: [], preferred_sectors: [], preferred_regions: [], commitment_pct: 50, must_have: false }; break;
           case 'budget': newItem = { category: '', phase: '', amount_usd: 0 }; break;
           case 'milestone': newItem = { month: 1, milestone: '', deliverable: '' }; break;
           case 'risk': newItem = { risk: '', likelihood: 'medium', mitigation: '' }; break;
@@ -3514,7 +3700,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         } else {
           cur.push(newItem);
         }
-        renderPlanEditor();
+        renderPlanEditor(); peMarkDirty();
       });
     });
 
@@ -3527,36 +3713,138 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         var cur = window._currentDraftPlan;
         for (var i = 0; i < parts.length; i++) cur = cur[parts[i]];
         if (Array.isArray(cur)) cur.splice(idx, 1);
-        renderPlanEditor();
+        renderPlanEditor(); peMarkDirty();
       });
+    });
+
+    var regenBtn = document.getElementById('peRegenBtn');
+    if (regenBtn) regenBtn.addEventListener('click', async function() {
+      var v = (document.getElementById('peVision').value || '').trim();
+      if (v.length < 50) { alert('La visión debe tener al menos 50 caracteres.'); return; }
+      if (!confirm('Se generará un plan nuevo con esta visión. El plan actual (con tus cambios) quedará guardado en el historial. ¿Continuar?')) return;
+      if (_peDirty) await peAutosave();
+      var stop = showDraftingOverlay('Regenerando tu plan');
+      try {
+        var r = await apiFetch('/projects/'+pid+'/regenerate', { method:'POST', body:JSON.stringify({ vision: v }) });
+        stop(!!r.success);
+        if (r.success) { showPlanEditor(pid, r.data.plan_json, { status:'draft' }); }
+        else { showPlanEditor(pid, window._currentDraftPlan, { status:'draft' }); var m = document.getElementById('planMsg'); if (m) m.innerHTML = '<div class="error-msg">'+esc(r.error||'Error')+'</div>'; }
+      } catch(e) { stop(false); showPlanEditor(pid, window._currentDraftPlan, { status:'draft' }); }
     });
 
     document.getElementById('savePlanBtn').addEventListener('click', async function() {
       var msg = document.getElementById('planMsg');
-      msg.innerHTML = '<div class="text-muted text-sm">Saving draft...</div>';
+      var reason = '';
+      if (!isDraft) {
+        reason = prompt('Describe el cambio para el historial (opcional):', '') || '';
+      }
+      msg.innerHTML = '<div class="text-muted text-sm">Guardando...</div>';
+      var rev = _peRev;
       try {
-        var r = await apiFetch('/projects/'+pid+'/plan', { method:'PUT', body:JSON.stringify({ plan_json: window._currentDraftPlan }) });
-        if (r.success) msg.innerHTML = '<div class="success-msg">Draft saved. Stays private to you until you click Publish Plan.</div>';
-        else msg.innerHTML = '<div class="error-msg">'+(r.error||'Error')+'</div>';
+        var r = await apiFetch('/projects/'+pid+'/plan', { method:'PUT', body:JSON.stringify({ plan_json: window._currentDraftPlan, reason: reason }) });
+        if (r.success) {
+          if (rev === _peRev) { _peDirty = false; if (r.plan_json) peApplyServerPlan(r.plan_json, r.changes, r.coherence); }
+          var m2 = document.getElementById('planMsg');
+          if (m2) m2.innerHTML = '<div class="success-msg">'+(isDraft ? 'Borrador guardado. Sigue privado hasta que lo publiques.' : 'Cambios guardados. La versión anterior quedó en el historial.')+'</div>';
+          loadProjects();
+        } else msg.innerHTML = '<div class="error-msg">'+esc(r.error||'Error')+'</div>';
       } catch(e) { msg.innerHTML = '<div class="error-msg">'+esc(e.message)+'</div>'; }
     });
 
-    document.getElementById('publishPlanBtn').addEventListener('click', async function() {
-      if (!confirm('Publish plan? It will become visible to all chamber members. You can no longer edit privately after this.')) return;
+    var pubBtn = document.getElementById('publishPlanBtn');
+    if (pubBtn) pubBtn.addEventListener('click', async function() {
       var msg = document.getElementById('planMsg');
-      msg.innerHTML = '<div class="text-muted text-sm">Saving + publishing...</div>';
+      msg.innerHTML = '<div class="text-muted text-sm">Guardando...</div>';
+      clearTimeout(_peAutoTimer);
+      var rev = _peRev;
       try {
         var save = await apiFetch('/projects/'+pid+'/plan', { method:'PUT', body:JSON.stringify({ plan_json: window._currentDraftPlan }) });
-        if (!save.success) { msg.innerHTML = '<div class="error-msg">'+(save.error||'Guardado fallido')+'</div>'; return; }
-        var r = await apiFetch('/projects/'+pid+'/publish', { method:'POST' });
-        if (r.success) {
-          msg.innerHTML = '<div class="success-msg">Plan published. Project is now live in the feed.</div>';
-          setTimeout(function() { closeModal(); loadProjects(); }, 1200);
-        } else {
-          msg.innerHTML = '<div class="error-msg">'+(r.error||'Publicacion fallida')+'</div>';
-        }
+        if (!save.success) { msg.innerHTML = '<div class="error-msg">'+esc(save.error||'Guardado fallido')+'</div>'; return; }
+        if (rev !== _peRev) { msg.innerHTML = '<div class="text-muted text-sm">Has seguido escribiendo; pulsa Publicar otra vez.</div>'; return; }
+        _peDirty = false;
+        if (save.coherence && !save.coherence.ok) { peApplyServerPlan(save.plan_json, save.changes, save.coherence); var m3 = document.getElementById('planMsg'); if (m3) m3.innerHTML = '<div class="error-msg">Completa los puntos marcados antes de publicar.</div>'; return; }
+        showPublishModal(pid);
       } catch(e) { msg.innerHTML = '<div class="error-msg">'+esc(e.message)+'</div>'; }
     });
+  }
+
+  // Publicar: el promotor elige la visibilidad. Publicar NO invita a nadie.
+  var VIS_OPTS = [
+    ['members_summary', 'Los socios ven el título y el resumen; el plan completo solo el equipo y los invitados (recomendado)'],
+    ['public_plan', 'Todos los socios ven el plan completo'],
+    ['invited_only', 'Solo las personas que yo invite'],
+    ['reserved', 'Reservado: solo yo, la administración de la cámara y quien yo invite']
+  ];
+  function visLabel(v) {
+    var m = { members_summary:'Socios: solo título y resumen', public_plan:'Plan completo para todos los socios', invited_only:'Solo invitados',
+      reserved:'Reservado (administración)', participants_only:'Solo el equipo', archived:'Archivado' };
+    return m[v] || v || '';
+  }
+  async function showPublishModal(pid, current) {
+    var h = '<h2 style="margin-bottom:8px">Publicar el plan</h2>';
+    h += '<p class="text-sm text-muted">Al publicar empieza una convocatoria de 30 días. <strong>No se envía ninguna invitación</strong>: después la IA te propondrá candidatos y tú eliges a quién invitar.</p>';
+    h += '<div class="form-group full"><label>¿Quién puede ver el proyecto?</label>';
+    VIS_OPTS.forEach(function(o, i){ h += '<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:6px 0"><input type="radio" name="pubVis" value="'+o[0]+'"'+((current?current===o[0]:i===0)?' checked':'')+'> <span>'+esc(o[1])+'</span></label>'; });
+    h += '</div><div id="pubMsg"></div>';
+    h += '<div style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-primary" id="pubGoBtn" style="background:#28a745">Publicar</button><button class="btn btn-outline" id="pubBackBtn">Volver al editor</button></div>';
+    openModal(h);
+    document.getElementById('pubBackBtn').addEventListener('click', function(){ showPlanEditor(pid, window._currentDraftPlan, { status:'draft' }); });
+    document.getElementById('pubGoBtn').addEventListener('click', async function() {
+      var vis = (document.querySelector('input[name="pubVis"]:checked')||{}).value;
+      var msg = document.getElementById('pubMsg');
+      this.disabled = true;
+      msg.innerHTML = '<div class="text-muted text-sm">Publicando...</div>';
+      try {
+        var r = await apiFetch('/projects/'+pid+'/publish', { method:'POST', body:JSON.stringify({ visibility: vis }) });
+        if (r.success) { loadProjects(); showCandidatesModal(pid, true); }
+        else {
+          this.disabled = false;
+          var extra = r.coherence ? '<ul style="margin:4px 0 0 18px">'+r.coherence.errors.map(function(e){return '<li>'+esc(e.msg)+'</li>';}).join('')+'</ul>' : '';
+          msg.innerHTML = '<div class="error-msg">'+esc(r.error||'No se pudo publicar')+extra+'</div>';
+        }
+      } catch(e) { this.disabled = false; msg.innerHTML = '<div class="error-msg">'+esc(e.message)+'</div>'; }
+    });
+  }
+
+  // La IA propone candidatos por perfil; el promotor marca a quien invitar.
+  async function showCandidatesModal(pid, justPublished) {
+    openModal('<h2>Candidatos propuestos por la IA</h2><p class="text-muted text-sm">Buscando socios que encajan con cada perfil...</p>');
+    try {
+      var r = await apiFetch('/projects/'+pid+'/invite-matches', { method:'POST', body:JSON.stringify({ top_n: 5, mode:'preview' }) });
+      if (!r.success) { openModal('<div class="error-msg">'+esc(r.error||'Error')+'</div>'); return; }
+      var h = '<h2 style="margin-bottom:4px">Candidatos propuestos por la IA</h2>';
+      if (justPublished) h += '<div class="success-msg" style="margin:6px 0">Plan publicado. La convocatoria dura 30 días.</div>';
+      h += '<p class="text-sm text-muted">Esto es una propuesta: <strong>todavía no se ha enviado ninguna invitación</strong>. Marca a quién quieres invitar y pulsa Enviar. Puedes no invitar a nadie ahora y hacerlo más tarde.</p>';
+      var any = false;
+      r.data.by_role.forEach(function(rl) {
+        h += '<div style="border:1px solid var(--gray-200);border-radius:8px;padding:10px;margin:8px 0"><strong>'+esc(rl.role_title||'Perfil')+'</strong>'+(rl.must_have?' <span class="badge badge-red" style="font-size:10px">Imprescindible</span>':'')
+          + (rl.already_invited ? ' <span class="text-sm text-muted">('+rl.already_invited+' ya invitados)</span>' : '');
+        if (!rl.candidates.length) h += '<div class="text-sm text-muted" style="margin-top:4px">No hay más socios que encajen con este perfil.</div>';
+        rl.candidates.forEach(function(c) {
+          any = true;
+          h += '<label style="display:flex;gap:8px;align-items:flex-start;margin-top:6px;font-size:13px"><input type="checkbox" class="candPick" data-mid="'+c.member_id+'" data-ri="'+rl.role_index+'">'
+            + '<span><strong>'+esc(c.name)+'</strong>'+(c.company?' · '+esc(c.company):'')+(c.country?' · '+esc(c.country):'')+' <span class="text-muted">· encaje '+Math.round(c.score*100)+'%</span>'
+            + (c.reasons && c.reasons.length ? '<br><span class="text-muted">'+c.reasons.map(esc).join(' · ')+'</span>' : '') + '</span></label>';
+        });
+        h += '</div>';
+      });
+      h += '<div id="candMsg"></div><div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">';
+      if (any) h += '<button class="btn btn-primary" id="candSendBtn">Enviar invitaciones a los marcados</button>';
+      h += '<button class="btn btn-outline" id="candLaterBtn">Ahora no</button></div>';
+      openModal(h);
+      document.getElementById('candLaterBtn').addEventListener('click', function(){ showProjectDetail(pid); });
+      var sendBtn = document.getElementById('candSendBtn');
+      if (sendBtn) sendBtn.addEventListener('click', async function() {
+        var sel = Array.prototype.map.call(document.querySelectorAll('.candPick:checked'), function(i){ return { member_id: parseInt(i.dataset.mid), role_index: parseInt(i.dataset.ri) }; });
+        var msg = document.getElementById('candMsg');
+        if (!sel.length) { msg.innerHTML = '<div class="error-msg">Marca al menos una persona.</div>'; return; }
+        if (!confirm('Se enviará la invitación a '+sel.length+' persona(s). ¿Continuar?')) return;
+        this.disabled = true;
+        var s2 = await apiFetch('/projects/'+pid+'/invite-matches', { method:'POST', body:JSON.stringify({ mode:'send', selections: sel }) });
+        if (s2.success) { msg.innerHTML = '<div class="success-msg">Invitaciones enviadas: '+s2.data.invitations_created+'.</div>'; setTimeout(function(){ showProjectDetail(pid); }, 1200); }
+        else { this.disabled = false; msg.innerHTML = '<div class="error-msg">'+esc(s2.error||'Error')+'</div>'; }
+      });
+    } catch(e) { openModal('<div class="error-msg">'+esc(e.message)+'</div>'); }
   }
 
   function planSection(title, body) {
@@ -3565,7 +3853,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
 
   function renderGTM(gtm) {
     var phases = (gtm.phases||[]).map(function(ph){
-      return '<div style="margin-bottom:8px;padding:8px;background:var(--gray-50);border-radius:6px"><strong>'+esc(ph.name||'')+'</strong> <span class="text-muted text-sm">('+(ph.duration_months||0)+' months)</span><ul style="margin:4px 0 0 20px">'+(ph.activities||[]).map(function(a){return '<li>'+esc(a)+'</li>';}).join('')+'</ul></div>';
+      return '<div style="margin-bottom:8px;padding:8px;background:var(--gray-50);border-radius:6px"><strong>'+esc(ph.name||'')+'</strong> <span class="text-muted text-sm">('+(ph.duration_months||0)+' meses)</span><ul style="margin:4px 0 0 20px">'+(ph.activities||[]).map(function(a){return '<li>'+esc(a)+'</li>';}).join('')+'</ul></div>';
     }).join('');
     var regions = (gtm.regional_priorities||[]).map(function(r){
       return '<li><strong>'+esc(r.region||'')+':</strong> '+esc(r.rationale||'')+'</li>';
@@ -3580,11 +3868,11 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     var h = '<h3 style="margin:24px 0 12px;border-top:2px solid var(--gray-200);padding-top:18px">Business Plan</h3>';
 
     if (plan.executive_summary) {
-      h += planSection('Resumen Ejecutivo', '<p style="white-space:pre-wrap;font-size:14px">'+esc(plan.executive_summary)+'</p>');
+      h += planSection('Resumen ejecutivo', '<p style="white-space:pre-wrap;font-size:14px">'+esc(plan.executive_summary)+'</p>');
     }
     if (plan.problem_market) {
       var pm = plan.problem_market;
-      h += planSection('Problem & Market',
+      h += planSection('Problema y mercado',
         '<p style="white-space:pre-wrap;margin-bottom:8px">'+esc(pm.problem_statement||'')+'</p>'+
         '<table style="width:100%;font-size:13px"><tr><td><strong>TAM:</strong></td><td>$'+Number(pm.tam_usd||0).toLocaleString()+'</td></tr>'+
         '<tr><td><strong>SAM:</strong></td><td>$'+Number(pm.sam_usd||0).toLocaleString()+'</td></tr>'+
@@ -3593,20 +3881,20 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       );
     }
     if (plan.solution) {
-      h += planSection('Solution',
+      h += planSection('Solución',
         '<p style="white-space:pre-wrap">'+esc(plan.solution.description||'')+'</p>'+
         '<div style="margin-top:8px"><strong>Differentiators:</strong><ul style="margin:6px 0 0 20px">'+
           (plan.solution.key_differentiators||[]).map(function(d){return '<li>'+esc(d)+'</li>';}).join('')+'</ul></div>'+
         '<div style="margin-top:8px"><strong>Tech Stack:</strong> '+(plan.solution.tech_stack_or_methodology||[]).map(esc).join(', ')+'</div>'
       );
     }
-    if (plan.go_to_market) h += planSection('Go-to-Market', renderGTM(plan.go_to_market));
+    if (plan.go_to_market) h += planSection('Salida al mercado', renderGTM(plan.go_to_market));
     if (plan.revenue_model) {
       var rm = plan.revenue_model;
       var pricing = (rm.pricing_tiers||[]).map(function(t){
         return '<li><strong>'+esc(t.name)+':</strong> $'+Number(t.price_usd||0).toLocaleString()+' / '+esc(t.period||'')+'</li>';
       }).join('');
-      h += planSection('Modelo de Ingresos',
+      h += planSection('Modelo de ingresos',
         '<ul style="margin:0 0 8px 20px">'+pricing+'</ul>'+
         '<div><strong>Year 1 Revenue Estimate:</strong> $'+Number(rm.year1_revenue_estimate_usd||0).toLocaleString()+'</div>'+
         '<div><strong>Year 3 Revenue Estimate:</strong> $'+Number(rm.year3_revenue_estimate_usd||0).toLocaleString()+'</div>'
@@ -3631,15 +3919,15 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
           fillInfo +
           '</div>';
       }).join('');
-      h += planSection('Team Roles ('+plan.team_roles_required.length+')', roles);
+      h += planSection('Perfiles del equipo ('+plan.team_roles_required.length+')', roles);
     }
     if (Array.isArray(plan.budget_breakdown)) {
       var rows = plan.budget_breakdown.map(function(b){
         return '<tr><td>'+esc(b.category||'')+'</td><td>'+esc(b.phase||'')+'</td><td style="text-align:right">$'+Number(b.amount_usd||0).toLocaleString()+'</td></tr>';
       }).join('');
       var tot = plan.budget_breakdown.reduce(function(s,b){return s+(b.amount_usd||0);},0);
-      h += planSection('Desglose del Presupuesto',
-        '<table style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Category</th><th style="text-align:left">Phase</th><th style="text-align:right">Amount</th></tr></thead><tbody>'+
+      h += planSection('Desglose del presupuesto',
+        '<table style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Partida</th><th style="text-align:left">Fase</th><th style="text-align:right">Amount</th></tr></thead><tbody>'+
           rows+'<tr style="font-weight:700;border-top:2px solid var(--gray-300)"><td colspan="2">TOTAL</td><td style="text-align:right">$'+Number(tot).toLocaleString()+'</td></tr></tbody></table>'
       );
     }
@@ -3647,20 +3935,20 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var ms = plan.timeline_milestones.map(function(m){
         return '<div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--gray-100)"><div style="font-weight:700;min-width:60px">M'+(m.month||0)+'</div><div><div style="font-weight:600">'+esc(m.milestone||'')+'</div><div class="text-sm text-muted">'+esc(m.deliverable||'')+'</div></div></div>';
       }).join('');
-      h += planSection('Hitos del Cronograma', ms);
+      h += planSection('Hitos del cronograma', ms);
     }
     if (Array.isArray(plan.risks)) {
       var rk = plan.risks.map(function(r){
         var col = r.likelihood==='high'?'var(--red)':(r.likelihood==='medium'?'#e65100':'#28a745');
-        return '<div style="padding:8px 0;border-bottom:1px solid var(--gray-100)"><div><strong>'+esc(r.risk||'')+'</strong> <span style="color:'+col+';font-size:11px;text-transform:uppercase;font-weight:700;margin-left:6px">'+esc(r.likelihood||'')+'</span></div><div class="text-sm text-muted">Mitigation: '+esc(r.mitigation||'')+'</div></div>';
+        return '<div style="padding:8px 0;border-bottom:1px solid var(--gray-100)"><div><strong>'+esc(r.risk||'')+'</strong> <span style="color:'+col+';font-size:11px;text-transform:uppercase;font-weight:700;margin-left:6px">'+esc(r.likelihood||'')+'</span></div><div class="text-sm text-muted">Mitigación: '+esc(r.mitigation||'')+'</div></div>';
       }).join('');
-      h += planSection('Risks', rk);
+      h += planSection('Riesgos', rk);
     }
     if (Array.isArray(plan.success_kpis)) {
       var k = plan.success_kpis.map(function(x){
         return '<tr><td style="font-weight:600">'+esc(x.kpi||'')+'</td><td>'+esc(x.target||'')+'</td><td class="text-muted text-sm">'+esc(x.measurement_period||'')+'</td></tr>';
       }).join('');
-      h += planSection('KPIs de Exito', '<table style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">KPI</th><th style="text-align:left">Target</th><th style="text-align:left">Period</th></tr></thead><tbody>'+k+'</tbody></table>');
+      h += planSection('Indicadores de éxito', '<table style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Indicador</th><th style="text-align:left">Meta</th><th style="text-align:left">Periodo</th></tr></thead><tbody>'+k+'</tbody></table>');
     }
     return h;
   }
@@ -3680,23 +3968,23 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     h += '<div class="form-group" style="margin-top:8px"><label style="font-weight:600">Reason for amendment (will be visible in version history)</label><textarea id="amendReason" rows="2" required style="width:100%" placeholder="e.g., Adjusted budget after Final Meeting feedback; tightened timeline by 1 month"></textarea></div>';
     h += '<div id="amendMsg"></div></div>';
 
-    h += planSection('Title', '<input type="text" data-pe-path="title" value="'+esc(p.title||'')+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">');
-    h += planSection('Resumen Ejecutivo', '<textarea data-pe-path="executive_summary" rows="4" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px;resize:vertical">'+esc(p.executive_summary||'')+'</textarea>');
+    h += planSection('Título', '<input type="text" data-pe-path="title" value="'+esc(p.title||'')+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">');
+    h += planSection('Resumen ejecutivo', '<textarea data-pe-path="executive_summary" rows="4" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px;resize:vertical">'+esc(p.executive_summary||'')+'</textarea>');
 
     if (p.problem_market) {
       var pm = p.problem_market;
-      var pmh = '<label class="text-sm" style="font-weight:600">Problem Statement</label><textarea data-pe-path="problem_market.problem_statement" rows="3" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">'+esc(pm.problem_statement||'')+'</textarea>';
+      var pmh = '<label class="text-sm" style="font-weight:600">Problema</label><textarea data-pe-path="problem_market.problem_statement" rows="3" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">'+esc(pm.problem_statement||'')+'</textarea>';
       pmh += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px">';
       pmh += '<div><label class="text-sm" style="font-weight:600">TAM (USD)</label><input type="number" data-pe-path="problem_market.tam_usd" data-pe-type="number" value="'+(pm.tam_usd||0)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
       pmh += '<div><label class="text-sm" style="font-weight:600">SAM (USD)</label><input type="number" data-pe-path="problem_market.sam_usd" data-pe-type="number" value="'+(pm.sam_usd||0)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
       pmh += '<div><label class="text-sm" style="font-weight:600">SOM (USD)</label><input type="number" data-pe-path="problem_market.som_usd" data-pe-type="number" value="'+(pm.som_usd||0)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
       pmh += '</div>';
-      h += planSection('Problem & Market', pmh);
+      h += planSection('Problema y mercado', pmh);
     }
 
     if (p.solution) {
-      h += planSection('Solution',
-        '<label class="text-sm" style="font-weight:600">Description</label>'+
+      h += planSection('Solución',
+        '<label class="text-sm" style="font-weight:600">Descripción</label>'+
         '<textarea data-pe-path="solution.description" rows="3" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px">'+esc(p.solution.description||'')+'</textarea>'
       );
     }
@@ -3706,13 +3994,13 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       p.team_roles_required.forEach(function(r, i) {
         th += '<div style="border:1px solid var(--gray-200);border-radius:6px;padding:10px;margin-bottom:8px">';
         th += '<div style="display:flex;gap:6px;align-items:start;margin-bottom:6px">';
-        th += '<div style="flex:1"><label class="text-sm" style="font-weight:600">Role Title</label><input type="text" data-pe-path="team_roles_required.'+i+'.role_title" value="'+esc(r.role_title||'')+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
-        th += '<div style="flex:0 0 90px"><label class="text-sm">Commit %</label><input type="number" data-pe-path="team_roles_required.'+i+'.commitment_pct" data-pe-type="number" value="'+(r.commitment_pct||0)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
+        th += '<div style="flex:1"><label class="text-sm" style="font-weight:600">Nombre del perfil</label><input type="text" data-pe-path="team_roles_required.'+i+'.role_title" value="'+esc(r.role_title||'')+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
+        th += '<div style="flex:0 0 90px"><label class="text-sm">Dedicación %</label><input type="number" data-pe-path="team_roles_required.'+i+'.commitment_pct" data-pe-type="number" value="'+(r.commitment_pct||0)+'" style="width:100%;padding:6px 8px;border:1px solid var(--gray-300);border-radius:4px;font-size:13px"></div>';
         th += '<div style="flex:0 0 110px;align-self:end;padding-bottom:4px"><label style="display:inline-flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" data-pe-path="team_roles_required.'+i+'.must_have" data-pe-type="bool"'+(r.must_have?' checked':'')+'> Must-have</label></div>';
         th += '</div></div>';
       });
       th += '</div>';
-      h += planSection('Team Roles ('+p.team_roles_required.length+')', th);
+      h += planSection('Perfiles del equipo ('+p.team_roles_required.length+')', th);
     }
 
     openModal(h);
@@ -4143,34 +4431,64 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
   async function wsRenderDocuments(pid, el) {
     var r = await apiFetch('/projects/'+pid+'/workspace/documents');
     var docs = (r.success && r.data) || [];
+    var TYPES = { other:'Otro', contract:'Contrato', nda:'Confidencialidad', financial:'Financiero', pitch:'Presentación' };
     var h = '';
     if (docs.length === 0) {
-      h = '<div class="panel"><p class="text-muted text-sm">No documents yet.</p></div>';
+      h = '<div class="panel"><p class="text-muted text-sm">Todavía no hay documentos.</p></div>';
     } else {
       h = '<div class="panel"><h2>Documentos</h2>';
       docs.forEach(function(d) {
+        var stored = /^documents\/\d+\/file$/.test(d.file_url || '');
+        var safeUrl = /^https?:\/\//i.test(d.file_url || '') ? d.file_url : '';
         h += '<div style="padding:8px 0;border-bottom:1px solid var(--gray-200);font-size:13px">';
-        h += '<div class="flex-between"><div><strong>'+esc(d.title)+'</strong> <span class="text-muted text-sm">('+esc(d.doc_type||'other')+')</span></div>';
-        h += '<a href="'+esc(d.file_url)+'" target="_blank" class="btn btn-outline btn-sm">Open</a></div>';
-        h += '<div class="text-muted text-sm" style="margin-top:2px">Uploaded by '+esc(d.uploaded_by_name)+' &middot; '+new Date(d.created_at).toLocaleString()+'</div>';
+        h += '<div class="flex-between"><div><strong>'+esc(d.title)+'</strong> <span class="text-muted text-sm">('+esc(TYPES[d.doc_type]||d.doc_type||'Otro')+')</span></div>';
+        if (stored) h += '<button type="button" class="btn btn-outline btn-sm wsOpenFile" data-url="'+esc(d.file_url)+'">Abrir</button>';
+        else if (safeUrl) h += '<a href="'+esc(safeUrl)+'" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Abrir</a>';
+        h += '</div>';
+        h += '<div class="text-muted text-sm" style="margin-top:2px">Subido por '+esc(d.uploaded_by_name)+' &middot; '+new Date(d.created_at).toLocaleString('es-ES')+'</div>';
         h += '</div>';
       });
       h += '</div>';
     }
-    h += '<form id="newDocForm" class="panel" style="margin-top:14px"><h2>Agregar Documento</h2>';
-    h += '<div class="form-group"><label>Title</label><input name="title" required></div>';
-    h += '<div class="form-group"><label>File URL</label><input name="file_url" type="url" required placeholder="https://..."></div>';
-    h += '<div class="form-group"><label>Type</label><select name="doc_type"><option value="other">Other</option><option value="contract">Contract</option><option value="nda">NDA</option><option value="financial">Financial</option><option value="pitch">Pitch</option></select></div>';
-    h += '<button class="btn btn-primary btn-sm" type="submit">Agregar Documento</button></form>';
+    var typeOpts = Object.keys(TYPES).map(function(k){ return '<option value="'+k+'">'+TYPES[k]+'</option>'; }).join('');
+    h += '<form id="upDocForm" class="panel" style="margin-top:14px"><h2>Subir un archivo</h2>';
+    h += '<p class="text-muted text-sm">PDF, Word, Excel, PowerPoint, imagen (PNG o JPG) o texto. Máximo 20 MB. Solo lo ve el equipo del proyecto.</p>';
+    h += '<div class="form-group"><label>Archivo</label><input type="file" name="file" required></div>';
+    h += '<div class="form-group"><label>Título <span class="text-muted" style="text-transform:none">(opcional)</span></label><input name="title" maxlength="200"></div>';
+    h += '<div class="form-group"><label>Tipo</label><select name="doc_type">'+typeOpts+'</select></div>';
+    h += '<button class="btn btn-primary btn-sm" type="submit">Subir</button> <span id="upDocMsg" class="text-sm"></span></form>';
+    h += '<form id="newDocForm" class="panel" style="margin-top:14px"><h2>O añadir un enlace</h2>';
+    h += '<div class="form-group"><label>Título</label><input name="title" required></div>';
+    h += '<div class="form-group"><label>Enlace</label><input name="file_url" type="url" required placeholder="https://..."></div>';
+    h += '<div class="form-group"><label>Tipo</label><select name="doc_type">'+typeOpts+'</select></div>';
+    h += '<button class="btn btn-outline btn-sm" type="submit">Añadir enlace</button> <span id="newDocMsg" class="text-sm"></span></form>';
     el.innerHTML = h;
+    el.querySelectorAll('.wsOpenFile').forEach(function(b) {
+      b.addEventListener('click', async function() {
+        var res = await fetch(API + '/projects/'+pid+'/workspace/'+this.dataset.url, { headers: { Authorization: 'Bearer ' + getToken() } });
+        if (!res.ok) { alert('No se pudo abrir el archivo.'); return; }
+        var blob = await res.blob();
+        window.open(URL.createObjectURL(blob), '_blank', 'noopener');
+      });
+    });
+    document.getElementById('upDocForm').addEventListener('submit', async function(e) {
+      e.preventDefault();
+      var fd = new FormData(this);
+      var msg = document.getElementById('upDocMsg');
+      msg.textContent = 'Subiendo...';
+      try {
+        var r = await apiFetch('/projects/'+pid+'/workspace/documents/upload', { method:'POST', body: fd });
+        if (r.success) loadWorkspaceTab('documents'); else msg.textContent = r.error || 'No se pudo subir.';
+      } catch(err) { msg.textContent = 'No se pudo subir.'; }
+    });
     document.getElementById('newDocForm').addEventListener('submit', async function(e) {
       e.preventDefault();
       var fd = new FormData(this);
       var body = { title: fd.get('title'), file_url: fd.get('file_url'), doc_type: fd.get('doc_type') };
       try {
         var r = await apiFetch('/projects/'+pid+'/workspace/documents', { method:'POST', body:JSON.stringify(body) });
-        if (r.success) loadWorkspaceTab('documents');
-      } catch(e) { /* ignore */ }
+        if (r.success) loadWorkspaceTab('documents'); else document.getElementById('newDocMsg').textContent = r.error || 'Error';
+      } catch(err) { /* ignore */ }
     });
   }
 
@@ -4372,10 +4690,10 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     searchEl.focus();
   }
 
-  // Modal de Estado de Firmas -- muestra el estado de cada miembro del equipo.
+  // Modal de Estado de las firmas -- muestra el estado de cada miembro del equipo.
   // Los pendientes tienen un boton "Mensaje" para que el propietario los
   // pueda contactar por DM. El propietario tambien ve el boton "Programar
-  // Reunion Final" aqui mismo cuando aun no hay reunion agendada, asi el
+  // Reunión final" aqui mismo cuando aun no hay reunion agendada, asi el
   // flujo natural es: revisar pendientes -> contactarlos -> programar la
   // reunion cuando este listo.
   // Modal de desglose IRS -- muestra las 8 componentes con su peso, score
@@ -4403,7 +4721,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var order = ['financial_viability','team_experience','market_traction','business_model','regulatory_legal','esg_impact','scalability','banking_match'];
 
       var h = '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px;gap:12px;flex-wrap:wrap">';
-      h += '<div><h2 style="margin:0">Puntaje de Preparacion para Inversion</h2>';
+      h += '<div><h2 style="margin:0">Puntaje de preparación para la inversión</h2>';
       if (p.irs_grade) h += '<div style="font-size:13px;text-transform:uppercase;color:'+col+';font-weight:700;letter-spacing:0.5px;margin-top:2px">'+esc(p.irs_grade)+'</div>';
       h += '</div>';
       h += '<div style="font-size:42px;font-weight:900;color:'+col+';line-height:1">'+n100+'<span style="font-size:18px;opacity:0.6">/100</span></div>';
@@ -4469,7 +4787,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       var pct = d.total_participants > 0 ? Math.round((d.signed_count/d.total_participants)*100) : 0;
       var pendingCount = d.total_participants - d.signed_count;
 
-      var h = '<h2 style="margin:0 0 8px 0">Estado de Firmas</h2>';
+      var h = '<h2 style="margin:0 0 8px 0">Estado de las firmas</h2>';
       h += '<p class="text-muted text-sm mb-12">'+d.signed_count+' de '+d.total_participants+' firmaron ('+pct+'%). '
         + (pendingCount > 0
             ? 'Haz clic en "Mensaje" junto a cualquier miembro pendiente para enviarle un recordatorio directo.'
@@ -4504,13 +4822,13 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
 
       if (isProposer && !existingMeeting && projectMeta && ['fully_staffed','pending_signoff'].includes(projectMeta.plan_status)) {
         h += '<div style="background:#f3e5f5;border:1px solid #ce93d8;border-radius:8px;padding:14px;margin-top:10px">';
-        h += '<div style="font-weight:700;color:#4a148c;margin-bottom:6px">Listo para programar la Reunion Final?</div>';
+        h += '<div style="font-weight:700;color:#4a148c;margin-bottom:6px">¿Listo para programar la reunión final?</div>';
         h += '<div class="text-sm text-muted" style="margin-bottom:10px">Cuando termines de coordinar con tu equipo, agenda la reunion. Enviaremos a cada miembro un DM interno con los detalles + tu nota.</div>';
-        h += '<button class="btn btn-primary" id="inlineScheduleMeetingBtn" style="background:#7b1fa2;color:white">Programar Reunion Final</button>';
+        h += '<button class="btn btn-primary" id="inlineScheduleMeetingBtn" style="background:#7b1fa2;color:white">Programar la reunión final</button>';
         h += '</div>';
       } else if (isProposer && existingMeeting) {
         h += '<div style="background:#e8f5e9;border:1px solid #a5d6a7;border-radius:8px;padding:12px;margin-top:10px;font-size:13px">';
-        h += '<strong>Reunion Final:</strong> '+esc(new Date(existingMeeting.scheduled_at).toLocaleString())+' &middot; <a href="'+esc(existingMeeting.video_link)+'" target="_blank" style="color:#1b5e20">Enlace de video</a>';
+        h += '<strong>Reunión final:</strong> '+esc(new Date(existingMeeting.scheduled_at).toLocaleString())+' &middot; <a href="'+esc(existingMeeting.video_link)+'" target="_blank" style="color:#1b5e20">Enlace de video</a>';
         h += '</div>';
       }
 
@@ -4542,14 +4860,14 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
   // la invitacion como mensaje interno (DM) a cada miembro del equipo.
   function showScheduleMeetingModal(projectId, projectMeta) {
     var planTitle = (projectMeta && projectMeta.plan_json && projectMeta.plan_json.title)
-      || (projectMeta && projectMeta.title) || 'Reunion Final';
+      || (projectMeta && projectMeta.title) || 'Reunión final';
     var d = new Date(Date.now() + 24 * 60 * 60 * 1000);
     d.setHours(10, 0, 0, 0);
     var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
     var defaultLocal = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
       + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 
-    var h = '<h2 style="margin:0 0 8px 0;color:#4a148c">Programar Reunion Final</h2>';
+    var h = '<h2 style="margin:0 0 8px 0;color:#4a148c">Programar la reunión final</h2>';
     h += '<p class="text-muted text-sm mb-12">Elige fecha y hora. Crearemos el enlace de video y enviaremos a cada miembro del equipo un mensaje interno con los detalles + tu nota. No se envian correos.</p>';
     h += '<form id="scheduleMeetingForm">';
     h += '<div class="form-grid">';
@@ -4664,6 +4982,132 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
     });
   }
 
+  function planStatusEs(st) {
+    var m = { draft:'Borrador', published:'Publicado', recruiting:'Convocatoria abierta', fully_staffed:'Equipo completo',
+      pending_signoff:'Pendiente de firma', signed_off:'Firmado', executing:'En ejecución', completed:'Terminado',
+      recruitment_failed:'Convocatoria sin equipo' };
+    return m[st] || st;
+  }
+  var PROJECT_TYPE_ES = { empresarial:'Empresarial', institucional:'Institucional', social:'Social, cultural o formativo', interno:'Interno de la cámara' };
+
+  // Ficha del proyecto: lo que declara el promotor (no lo escribe la IA).
+  function fichaPanelHtml(p, vr) {
+    var f = p.ficha || {};
+    var ci = f.conflicto_interes || {};
+    var h = '<details style="border:1px solid var(--gray-200);border-radius:8px;margin:14px 0"'+(vr.is_proposer && !(ci.respondido && f.confidencialidad_aceptada && f.exencion_aceptada) ? ' open' : '')+'>';
+    h += '<summary style="padding:10px 14px;cursor:pointer;font-weight:700;background:var(--gray-50);border-radius:8px">Ficha del proyecto</summary><div style="padding:12px 14px;font-size:13px">';
+    h += '<div><strong>Tipo:</strong> '+esc(PROJECT_TYPE_ES[f.project_type]||'Empresarial')+' · <strong>Modalidad:</strong> '+(f.modalidad==='pedir_validacion'?'Pedir la validación':'Publicar la idea')+'</div>';
+    if (f.que_pide) h += '<div style="margin-top:4px"><strong>Qué pide a la cámara:</strong> '+esc(f.que_pide)+'</div>';
+    h += '<div style="margin-top:4px"><strong>Conflicto de interés:</strong> '+(ci.respondido ? (ci.tiene ? 'Sí. '+esc(ci.detalle||'') : 'No') : '<span style="color:var(--red)">sin declarar</span>')+'</div>';
+    h += '<div style="margin-top:4px"><strong>Confidencialidad:</strong> '+(f.confidencialidad_aceptada?'aceptada':'<span style="color:var(--red)">pendiente</span>')+' · <strong>Exención de responsabilidad:</strong> '+(f.exencion_aceptada?'aceptada':'<span style="color:var(--red)">pendiente</span>')+'</div>';
+    if (p.contribution) {
+      var c = p.contribution;
+      h += '<div style="margin-top:8px;background:#e3f2fd;border-radius:6px;padding:8px"><strong>Aportación a la cámara si se pide la validación:</strong> cuota fija '+Number(c.cuota_fija_eur).toLocaleString('es-ES')+' EUR'
+        + (c.variable_pct ? ' + '+String(c.variable_pct).replace('.',',')+' % variable' : '')+' (presupuesto declarado '+Number(c.budget_eur).toLocaleString('es-ES')+' EUR).<br><span class="text-muted">'+esc(c.nota)+' Los 10 primeros «Proyectos Pioneros 2027» pagan el 50 % de la cuota fija.</span></div>';
+    } else if (f.modalidad === 'pedir_validacion') {
+      h += '<div style="margin-top:8px" class="text-muted">Indica el presupuesto en euros para ver la aportación que corresponde.</div>';
+    }
+    if (vr.is_proposer && !['signed_off','executing','completed'].includes(p.plan_status)) h += '<div style="margin-top:10px"><button class="btn btn-outline btn-sm" id="editFichaBtn">Editar la ficha</button></div>';
+    h += '</div></details>';
+    return h;
+  }
+
+  function showFichaEditor(id, p) {
+    var f = p.ficha || {}; var ci = f.conflicto_interes || {};
+    var h = '<h2 style="margin-bottom:8px">Ficha del proyecto</h2><div id="fichaMsg"></div><form id="fichaForm" class="form-grid">';
+    h += '<div class="form-group"><label>Tipo de proyecto</label><select name="project_type">'+Object.keys(PROJECT_TYPE_ES).map(function(k){return '<option value="'+k+'"'+(f.project_type===k?' selected':'')+'>'+PROJECT_TYPE_ES[k]+'</option>';}).join('')+'</select></div>';
+    h += '<div class="form-group"><label>Modalidad</label><select name="modalidad"><option value="publicar_idea"'+(f.modalidad!=='pedir_validacion'?' selected':'')+'>Publicar la idea (gratis)</option><option value="pedir_validacion"'+(f.modalidad==='pedir_validacion'?' selected':'')+'>Pedir la validación</option></select></div>';
+    h += '<div class="form-group full"><label>Qué pides a la cámara</label><textarea name="que_pide" rows="2" maxlength="2000">'+esc(f.que_pide||'')+'</textarea></div>';
+    h += '<div class="form-group"><label>Presupuesto estimado (EUR)</label><input type="number" name="presupuesto_eur" min="0" step="1000" value="'+(f.presupuesto_eur!=null?esc(f.presupuesto_eur):'')+'"></div>';
+    h += '<div class="form-group"><label>Otros sectores</label><input type="text" name="otros_sectores" maxlength="200" value="'+esc(f.otros_sectores||'')+'"></div>';
+    h += '<div class="form-group full"><label>Conflicto de interés</label>'
+      + '<label style="text-transform:none;font-size:14px;display:block"><input type="radio" name="conflicto" value="no"'+(ci.respondido&&!ci.tiene?' checked':'')+'> No tengo ningún conflicto de interés</label>'
+      + '<label style="text-transform:none;font-size:14px;display:block"><input type="radio" name="conflicto" value="si"'+(ci.tiene?' checked':'')+'> Sí, lo declaro:</label>'
+      + '<input type="text" name="conflicto_detalle" maxlength="1000" value="'+esc(ci.detalle||'')+'" style="width:100%"></div>';
+    h += '<div class="form-group full"><label style="text-transform:none;font-size:14px"><input type="checkbox" name="confidencialidad"'+(f.confidencialidad_aceptada?' checked':'')+'> Me comprometo a la confidencialidad</label>'
+      + '<label style="text-transform:none;font-size:14px;display:block"><input type="checkbox" name="exencion"'+(f.exencion_aceptada?' checked':'')+'> Acepto la exención de responsabilidad de la cámara</label></div>';
+    h += '<div class="form-group full"><button class="btn btn-primary" type="submit">Guardar la ficha</button> <button class="btn btn-outline" type="button" id="fichaBack">Volver</button></div></form>';
+    openModal(h);
+    document.getElementById('fichaBack').addEventListener('click', function(){ showProjectDetail(id); });
+    document.getElementById('fichaForm').addEventListener('submit', async function(ev) {
+      ev.preventDefault();
+      var fd = new FormData(this); var c = fd.get('conflicto');
+      var ficha = { project_type: fd.get('project_type'), modalidad: fd.get('modalidad'), que_pide: fd.get('que_pide')||'',
+        presupuesto_eur: fd.get('presupuesto_eur') ? parseFloat(fd.get('presupuesto_eur')) : null, otros_sectores: fd.get('otros_sectores')||'',
+        confidencialidad_aceptada: !!fd.get('confidencialidad'), exencion_aceptada: !!fd.get('exencion'),
+        conflicto_interes: c ? { respondido:true, tiene: c==='si', detalle: fd.get('conflicto_detalle')||'' } : { respondido:false } };
+      var r = await apiFetch('/projects/'+id+'/ficha', { method:'PUT', body: JSON.stringify({ ficha: ficha }) });
+      if (r.success) showProjectDetail(id);
+      else document.getElementById('fichaMsg').innerHTML = '<div class="error-msg">'+esc(r.error||'Error')+'</div>';
+    });
+  }
+
+  async function loadReadiness(id, vr) {
+    var box = document.getElementById('readinessBox');
+    if (!box) return;
+    try {
+      var r = await apiFetch('/projects/'+id+'/readiness');
+      if (!r.success) { box.innerHTML = ''; return; }
+      var d = r.data;
+      var h = '<div style="border:2px solid '+(d.ready?'#28a745':'#e65100')+';border-radius:8px;padding:12px">';
+      h += '<div style="font-weight:700;margin-bottom:6px">Requisitos antes de firmar '+(d.ready?'<span style="color:#28a745">· listo para firmar</span>':'<span style="color:#e65100">· faltan '+d.blockers.length+'</span>')+'</div>';
+      h += '<ul style="list-style:none;margin:0;padding:0;font-size:13px">';
+      d.items.forEach(function(it) {
+        h += '<li style="padding:3px 0">'+(it.ok?'<span style="color:#28a745;font-weight:700">Sí</span>':(it.blocking?'<span style="color:var(--red);font-weight:700">No</span>':'<span style="color:#e65100;font-weight:700">Pendiente</span>'))+' · '+esc(it.label)+(it.detail&&!it.ok?' <span class="text-muted">('+esc(it.detail)+')</span>':'')+'</li>';
+      });
+      h += '</ul>';
+      if (d.admin_validation_note) h += '<div class="text-sm" style="margin-top:6px"><strong>Nota de la cámara:</strong> '+esc(d.admin_validation_note)+'</div>';
+      if (vr.is_admin && !vr.is_proposer && d.items.some(function(i){return i.key==='validacion';})) {
+        h += '<div style="margin-top:10px;border-top:1px solid var(--gray-200);padding-top:10px"><div class="text-sm" style="margin-bottom:6px">Validación de la cámara (identidad, titular real, listas de sanciones UE/ONU, viabilidad regulatoria). La decide una persona; la plataforma solo la registra.</div>'
+          + '<input type="text" id="valNote" maxlength="2000" placeholder="Nota (obligatoria si no se valida)" style="width:100%;margin-bottom:6px">'
+          + '<button class="btn btn-primary btn-sm" id="valYesBtn" style="background:#28a745">Validar el proyecto</button> '
+          + '<button class="btn btn-outline btn-sm" id="valNoBtn">No validar / retirar validación</button> <span id="valMsg" class="text-sm"></span></div>';
+      }
+      h += '</div>';
+      box.innerHTML = h;
+      function val(approved) {
+        return async function() {
+          var note = (document.getElementById('valNote').value || '').trim();
+          var rr = await apiFetch('/projects/'+id+'/validate', { method:'POST', body: JSON.stringify({ approved: approved, note: note }) });
+          if (rr.success) showProjectDetail(id); else document.getElementById('valMsg').textContent = rr.error || 'Error';
+        };
+      }
+      var vy = document.getElementById('valYesBtn'); if (vy) vy.addEventListener('click', val(true));
+      var vn = document.getElementById('valNoBtn'); if (vn) vn.addEventListener('click', val(false));
+    } catch (e) { box.innerHTML = ''; }
+  }
+
+  async function downloadExport(id, fmt) {
+    var res = await fetch(API + '/projects/'+id+'/export?format='+fmt, { headers: { Authorization: 'Bearer ' + getToken() } });
+    if (!res.ok) { alert('No se pudo exportar.'); return; }
+    var blob = await res.blob();
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'proyecto-'+id+'.'+(fmt==='json'?'json':'md');
+    document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function wireProjectExtras(id, p, vr) {
+    var ex = document.getElementById('exportMdBtn');
+    if (ex) ex.addEventListener('click', function(e){ e.preventDefault(); downloadExport(id, 'md'); });
+    var ep = document.getElementById('editPublishedBtn');
+    if (ep) ep.addEventListener('click', function(){ showPlanEditor(id, p.plan_json, { status: p.plan_status }); });
+    var ef = document.getElementById('editFichaBtn');
+    if (ef) ef.addEventListener('click', function(){ showFichaEditor(id, p); });
+    var cv = document.getElementById('changeVisBtn');
+    if (cv) cv.addEventListener('click', function() {
+      var h = '<h2>Visibilidad del proyecto</h2><div id="visMsg"></div>';
+      VIS_OPTS.forEach(function(o){ h += '<label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:6px 0"><input type="radio" name="chVis" value="'+o[0]+'"'+(p.visibility===o[0]?' checked':'')+'> <span>'+esc(o[1])+'</span></label>'; });
+      h += '<div style="margin-top:10px"><button class="btn btn-primary" id="chVisGo">Guardar</button> <button class="btn btn-outline" id="chVisBack">Volver</button></div>';
+      openModal(h);
+      document.getElementById('chVisBack').addEventListener('click', function(){ showProjectDetail(id); });
+      document.getElementById('chVisGo').addEventListener('click', async function() {
+        var v = (document.querySelector('input[name="chVis"]:checked')||{}).value;
+        var r = await apiFetch('/projects/'+id, { method:'PUT', body: JSON.stringify({ visibility: v }) });
+        if (r.success) showProjectDetail(id); else document.getElementById('visMsg').innerHTML = '<div class="error-msg">'+esc(r.error||'Error')+'</div>';
+      });
+    });
+    loadReadiness(id, vr);
+  }
+
   async function showProjectDetail(id) {
     openModal('<div class="loading">Loading project...</div>');
     try {
@@ -4671,27 +5115,46 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       if (!res.success) { openModal('<div class="error-msg">'+(res.error||'Error cargando proyecto')+'</div>'); return; }
       var p = res.data;
 
+      // Vista resumida: el promotor eligio que los socios vean solo el titulo
+      // y el resumen.
+      if (p.is_summary) {
+        var sh = '<h2 style="margin-bottom:8px">'+esc(p.title)+'</h2>';
+        sh += '<div class="text-sm text-muted" style="margin-bottom:10px">Propuesto por '+esc(p.proposer_name||'--')+(p.sector?' · '+esc(sectorLabel(p.sector)):'')+'</div>';
+        sh += '<p style="white-space:pre-wrap;font-size:14px">'+esc((p.plan_json&&p.plan_json.executive_summary)||p.description||'')+'</p>';
+        sh += '<div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:8px;padding:14px;margin-top:12px;font-size:13px">El promotor muestra a los socios solo el título y el resumen. El plan completo lo ven el equipo y las personas invitadas.'
+          + (p.plan_status === 'recruiting' ? ' Si te interesa participar, pide unirte.' : '') + '</div>';
+        if (p.plan_status === 'recruiting') sh += '<div style="margin-top:12px"><button class="btn btn-outline btn-sm" id="reqJoinSumBtn">Pedir unirme al proyecto</button> <span id="reqJoinSumMsg" class="text-sm"></span></div>';
+        openModal(sh);
+        var rj = document.getElementById('reqJoinSumBtn');
+        if (rj) rj.addEventListener('click', async function() {
+          var r = await apiFetch('/projects/'+id+'/request-join', { method:'POST', body: JSON.stringify({ role_index: 0, message: 'Solicitud desde el resumen del proyecto' }) });
+          document.getElementById('reqJoinSumMsg').textContent = r.success ? 'Solicitud enviada al promotor.' : (r.error || 'No se pudo enviar.');
+        });
+        return;
+      }
+
       // STUB view (private project, viewer is not a participant)
       if (p.is_stub) {
         var stubHtml = '<h2 style="margin-bottom:8px">'+esc(p.title)+'</h2>';
         stubHtml += '<div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:8px;padding:24px;text-align:center;margin-top:16px">';
         stubHtml += '<div style="font-size:42px;margin-bottom:12px">&#128274;</div>';
-        stubHtml += '<div style="font-weight:700;margin-bottom:6px">Private Project</div>';
-        stubHtml += '<div class="text-muted text-sm">Status: '+statusBadge(p.status||'executing')+'</div>';
-        stubHtml += '<p class="text-muted text-sm" style="margin-top:12px">This project has been signed off and is now in private execution. Only participants can see the full plan and workspace.</p>';
+        stubHtml += '<div style="font-weight:700;margin-bottom:6px">Proyecto privado</div>';
+        stubHtml += '<div class="text-muted text-sm">Estado: '+statusBadge(p.status||'executing')+'</div>';
+        stubHtml += '<p class="text-muted text-sm" style="margin-top:12px">Este proyecto ya está firmado y en ejecución privada. Solo el equipo ve el plan completo y el espacio de trabajo.</p>';
         stubHtml += '</div>';
         openModal(stubHtml);
         return;
       }
 
       var html = '<h2 style="margin-bottom:8px">'+esc(p.title)+'</h2>';
-      var planStatusLabel = p.plan_status ? '<span style="background:var(--accent-light);color:var(--accent-dark);padding:3px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700;margin-left:6px">'+esc(p.plan_status)+'</span>' : '';
-      html += '<div style="margin-bottom:12px">'+statusBadge(p.status)+planStatusLabel+' <span class="text-muted text-sm"> | Proposed by '+esc(p.proposer_name||'--')+'</span></div>';
+      var planStatusLabel = p.plan_status ? '<span style="background:var(--accent-light);color:var(--accent-dark);padding:3px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700;margin-left:6px">'+esc(planStatusEs(p.plan_status))+'</span>' : '';
+      var visTag = p.visibility ? ' <span style="background:var(--gray-100);color:var(--gray-700);padding:3px 8px;border-radius:4px;font-size:11px;margin-left:6px" title="Visibilidad">'+esc(visLabel(p.visibility))+'</span>' : '';
+      html += '<div style="margin-bottom:12px">'+statusBadge(p.status)+planStatusLabel+visTag+' <span class="text-muted text-sm"> | Propuesto por '+esc(p.proposer_name||'--')+'</span></div>';
       html += lifecycleDots(p.status);
       html += '<p style="margin:12px 0;font-size:13px;color:var(--gray-700)">'+esc(p.description||'')+'</p>';
       html += '<table style="width:100%;margin-bottom:16px">';
-      html += '<tr><td style="font-weight:600;padding:4px 12px 4px 0;color:var(--gray-500);font-size:13px">Sector</td><td style="font-size:13px">'+esc(p.sector||'--')+'</td></tr>';
-      if (p.countries) html += '<tr><td style="font-weight:600;padding:4px 12px 4px 0;color:var(--gray-500);font-size:13px">Countries</td><td style="font-size:13px">'+esc((p.countries||[]).join(', '))+'</td></tr>';
+      html += '<tr><td style="font-weight:600;padding:4px 12px 4px 0;color:var(--gray-500);font-size:13px">Sector</td><td style="font-size:13px">'+esc(((p.plan_json&&p.plan_json.sectors)||[p.sector]).filter(Boolean).map(sectorLabel).join(', ')||'--')+'</td></tr>';
+      if (p.countries) html += '<tr><td style="font-weight:600;padding:4px 12px 4px 0;color:var(--gray-500);font-size:13px">Países</td><td style="font-size:13px">'+esc((p.countries||[]).join(', '))+'</td></tr>';
       if (p.budget_est) html += '<tr><td style="font-weight:600;padding:4px 12px 4px 0;color:var(--gray-500);font-size:13px">Budget</td><td style="font-size:13px">$'+Number(p.budget_min||0).toLocaleString()+' - $'+Number(p.budget_est||0).toLocaleString()+' - $'+Number(p.budget_max||0).toLocaleString()+'</td></tr>';
       if (p.timeline_est_months) html += '<tr><td style="font-weight:600;padding:4px 12px 4px 0;color:var(--gray-500);font-size:13px">Timeline</td><td style="font-size:13px">'+p.timeline_min_months+' - '+p.timeline_est_months+' - '+p.timeline_max_months+' months</td></tr>';
       html += '</table>';
@@ -4701,7 +5164,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         html += renderFullPlan(p.plan_json, p.fill_status);
       }
 
-      // === Reunion Final (Stage 2) ===
+      // === Reunión final (Stage 2) ===
       var existingMeeting = null;
       if (['pending_signoff','fully_staffed','signed_off','executing','completed'].includes(p.plan_status)) {
         try {
@@ -4710,7 +5173,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
             existingMeeting = mtgRes.data[0];
             var when = new Date(existingMeeting.scheduled_at).toLocaleString();
             html += '<div style="border:2px solid #7b1fa2;border-radius:8px;padding:14px;margin:18px 0;background:#f3e5f5">';
-            html += '<div style="font-weight:700;color:#4a148c;margin-bottom:6px">&#128197; Reunion Final Programada</div>';
+            html += '<div style="font-weight:700;color:#4a148c;margin-bottom:6px">&#128197; Reunión final programada</div>';
             html += '<div class="text-sm"><strong>Cuando:</strong> '+esc(when)+' ('+existingMeeting.duration_minutes+' min)</div>';
             html += '<div class="text-sm" style="margin-top:4px"><strong>Estado:</strong> '+esc(existingMeeting.status)+'</div>';
             html += '<div class="text-sm" style="margin-top:4px"><strong>Video:</strong> <a href="'+esc(existingMeeting.video_link)+'" target="_blank" style="color:#4a148c;text-decoration:underline">'+esc(existingMeeting.video_link)+'</a></div>';
@@ -4739,7 +5202,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         });
         html += '</div>';
       } else {
-        html += '<p class="text-muted text-sm mb-12">Aun no hay miembros en el equipo.</p>';
+        html += '<p class="text-muted text-sm mb-12">Aún no hay miembros en el equipo.</p>';
       }
 
       var vr = p.viewer_role || {};
@@ -4752,13 +5215,13 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         var mm = Math.max(0, Math.floor((ms % 3600000) / 60000));
         var ccol = dd > 7 ? '#28a745' : (dd >= 1 ? '#e65100' : 'var(--red)');
         html += '<div style="background:'+ccol+';color:white;border-radius:8px;padding:14px;text-align:center;margin:14px 0">';
-        html += '<div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:0.85">Recruitment Window Open</div>';
-        html += '<div style="font-size:28px;font-weight:800;margin:6px 0">'+dd+'d '+hh+'h '+mm+'m left</div>';
-        html += '<div style="font-size:11px;opacity:0.85">Auto-closes when timer expires; proposer can close manually anytime</div>';
+        html += '<div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:0.85">Convocatoria abierta</div>';
+        html += '<div style="font-size:28px;font-weight:800;margin:6px 0">Quedan '+dd+' d '+hh+' h '+mm+' min</div>';
+        html += '<div style="font-size:11px;opacity:0.85">Se cierra sola al terminar el plazo; el promotor puede cerrarla antes</div>';
         html += '</div>';
       } else if (p.recruitment_closed_at) {
         html += '<div style="background:var(--gray-100);color:var(--gray-700);border-radius:8px;padding:10px;text-align:center;margin:14px 0;font-size:13px">';
-        html += 'Recruitment closed '+(p.recruitment_closed_by==='auto_expired'?'automatically when timer expired':'manually by proposer')+' at '+new Date(p.recruitment_closed_at).toLocaleString();
+        html += 'Convocatoria cerrada '+(p.recruitment_closed_by==='auto_expired'?'automáticamente al terminar el plazo':'por el promotor')+' el '+new Date(p.recruitment_closed_at).toLocaleString('es-ES');
         html += '</div>';
       }
 
@@ -4769,7 +5232,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         var irsWhen = p.irs_computed_at ? new Date(p.irs_computed_at).toLocaleString() : '';
         html += '<div style="border:2px solid '+irsCol+';border-radius:8px;padding:12px;margin-bottom:14px;background:#f8f9fa">';
         html += '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;gap:8px;flex-wrap:wrap">';
-        html += '<div><div style="font-weight:700;color:'+irsCol+'">Puntaje de Preparacion para Inversion <span class="text-muted text-sm">(IRS)</span></div>';
+        html += '<div><div style="font-weight:700;color:'+irsCol+'">Puntaje de preparación para la inversión <span class="text-muted text-sm">(IRS)</span></div>';
         if (irsWhen) html += '<div class="text-muted text-sm">Calculado '+esc(irsWhen)+'</div>';
         html += '</div>';
         html += '<div style="text-align:right"><div style="font-size:28px;font-weight:900;color:'+irsCol+';line-height:1">'+irsN+'<span style="font-size:14px;opacity:0.6">/100</span></div>';
@@ -4784,7 +5247,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         // Metodologia en lenguaje sencillo -- la lista numerada construye
         // confianza al mostrar exactamente que evalua la IA, con el peso de
         // cada dimension entre parentesis (suma 100 puntos).
-        html += '<details style="margin-top:12px;border-top:1px solid var(--gray-200);padding-top:10px"><summary style="cursor:pointer;font-weight:600;font-size:13px;color:'+irsCol+'">Como se calcula este puntaje?</summary>';
+        html += '<details style="margin-top:12px;border-top:1px solid var(--gray-200);padding-top:10px"><summary style="cursor:pointer;font-weight:600;font-size:13px;color:'+irsCol+'">¿Cómo se calcula este puntaje?</summary>';
         html += '<div style="margin-top:10px;font-size:13px;line-height:1.6">';
         html += 'Cada proyecto se evalua en <strong>8 dimensiones</strong>, cada una ponderada hasta un total de 100 puntos. Luego una IA critica revisa la evidencia y ajusta &plusmn;10 puntos segun la coherencia general.';
         html += '<ol style="margin:10px 0 0 18px;padding:0">';
@@ -4817,63 +5280,83 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
         html += '</div>';
         html += '<details style="margin-top:12px;border-top:1px solid var(--gray-200);padding-top:10px"><summary style="cursor:pointer;font-weight:600;font-size:13px;color:'+probColor+'">Como se calcula?</summary>';
         html += '<div style="margin-top:10px;font-size:13px;line-height:1.6">';
-        html += 'Ejecutamos una <strong>simulacion Monte Carlo de 10,000 iteraciones</strong> del proyecto terminando. Cada iteracion saca valores aleatorios de costo y plazo de una distribucion triangular entre min / estimado / max, y la viabilidad final combina cuatro senales:';
+        html += 'Ejecutamos una <strong>simulación Monte Carlo de 10,000 iteraciones</strong> del proyecto terminando. Cada iteracion saca valores aleatorios de costo y plazo de una distribucion triangular entre min / estimado / max, y la viabilidad final combina cuatro senales:';
         html += '<ol style="margin:10px 0 0 18px;padding:0">';
         html += '<li><strong>Probabilidad de presupuesto (30 pts)</strong> &mdash; porcentaje de las 10,000 corridas simuladas que terminan dentro del presupuesto disponible</li>';
         html += '<li><strong>Probabilidad de plazo (25 pts)</strong> &mdash; porcentaje de corridas que terminan antes del deadline</li>';
         html += '<li><strong>Puntaje del equipo (25 pts)</strong> &mdash; confianza promedio de los miembros confirmados</li>';
-        html += '<li><strong>Alineacion estrategica (20 pts)</strong> &mdash; que tan bien los sectores / habilidades del equipo coinciden con el plan</li>';
+        html += '<li><strong>Alineación estratégica (20 pts)</strong> &mdash; que tan bien los sectores / habilidades del equipo coinciden con el plan</li>';
         html += '</ol>';
         html += '<div class="text-muted text-sm" style="margin-top:8px"><strong>P10 / P50 / P90</strong> son que tan barato / tipico / caro salieron las 10k corridas. <strong>Color:</strong> verde &ge; 70%, naranja 45-69%, rojo &lt; 45%. Se recalcula cuando cambia la composicion del equipo.</div>';
         html += '</div></details>';
         html += '</div>';
       }
 
+      // === Ficha del proyecto + requisitos antes de firmar ===
+      if (vr.is_proposer || vr.is_admin || vr.is_superadmin) {
+        html += fichaPanelHtml(p, vr);
+      }
+      if ((vr.is_proposer || vr.is_participant || vr.is_admin) && ['recruiting','fully_staffed','pending_signoff'].includes(p.plan_status)) {
+        html += '<div id="readinessBox" style="margin:14px 0"><div class="text-muted text-sm">Comprobando requisitos...</div></div>';
+      }
+
       // === Action buttons ===
       html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">';
+      if (vr.is_proposer || vr.is_participant || vr.is_admin || p.visibility === 'public_plan') {
+        html += '<a class="btn btn-outline btn-sm" id="exportMdBtn" href="#">Exportar plan (Word/Markdown)</a>';
+      }
+      if (vr.is_proposer && p.plan_status === 'recruiting' && !p.recruitment_closed_at && p.plan_json) {
+        html += '<button class="btn btn-outline btn-sm" id="editPublishedBtn">Editar el plan (queda en el historial)</button>';
+      }
+      if (vr.is_proposer && ['draft','recruiting','fully_staffed','pending_signoff','recruitment_failed'].includes(p.plan_status)) {
+        html += '<button class="btn btn-outline btn-sm" id="changeVisBtn">Cambiar visibilidad</button>';
+      }
+      if ((vr.is_proposer || vr.is_participant) && ['recruiting','draft'].includes(p.plan_status)) {
+        html += '<button class="btn btn-outline btn-sm" id="planVersionsBtn">Versiones del plan</button>';
+      }
 
       // Stage 0 -- Editar/Publicar borrador (solo el propietario del proyecto)
       if (vr.is_proposer && p.plan_status === 'draft' && p.plan_json) {
-        html += '<button class="btn btn-primary btn-sm" id="editPlanBtn" style="background:var(--accent);color:var(--navy)">Editar Plan</button>';
-        html += '<button class="btn btn-primary btn-sm" id="publishDraftBtn" style="background:#28a745">Publicar Plan (inicia cuenta regresiva de 30 dias)</button>';
+        html += '<button class="btn btn-primary btn-sm" id="editPlanBtn" style="background:var(--accent);color:var(--navy)">Editar el plan</button>';
+        html += '<button class="btn btn-primary btn-sm" id="publishDraftBtn" style="background:#28a745">Publicar el plan (abre 30 días de convocatoria)</button>';
       }
 
       // Stage 1 -- reclutamiento
       if (p.plan_status === 'recruiting' && !p.recruitment_closed_at && !vr.is_proposer && !vr.is_participant) {
-        html += '<button class="btn btn-outline btn-sm" id="joinBtn">Unirse al Equipo</button>';
+        html += '<button class="btn btn-outline btn-sm" id="joinBtn">Unirme al equipo</button>';
       }
       // Acciones de gestion del proyecto: SOLO el propietario. Los superadmin
       // de plataforma NO tienen sobrecarga aqui para mantener clara la
       // titularidad y evitar que un miembro modifique un proyecto ajeno.
       if (vr.is_proposer && p.plan_status === 'recruiting' && !p.recruitment_closed_at) {
-        html += '<button class="btn btn-primary btn-sm" id="inviteMatchesBtn" style="background:var(--accent);color:var(--navy)">Re-ejecutar Match con IA</button>';
-        html += '<button class="btn btn-primary btn-sm" id="inviteMemberBtn" style="background:#1976d2;color:white">Invitar Miembro Especifico</button>';
-        html += '<button class="btn btn-outline btn-sm" id="viewInvitationsBtn">Ver Invitaciones</button>';
-        html += '<button class="btn btn-danger btn-sm" id="closeRecruitmentBtn" style="background:var(--red);color:white">Cerrar Cotizacion Ahora</button>';
+        html += '<button class="btn btn-primary btn-sm" id="inviteMatchesBtn" style="background:var(--accent);color:var(--navy)">Ver candidatos propuestos por la IA</button>';
+        html += '<button class="btn btn-primary btn-sm" id="inviteMemberBtn" style="background:#1976d2;color:white">Invitar a un socio concreto</button>';
+        html += '<button class="btn btn-outline btn-sm" id="viewInvitationsBtn">Ver invitaciones</button>';
+        html += '<button class="btn btn-danger btn-sm" id="closeRecruitmentBtn" style="background:var(--red);color:white">Cerrar la convocatoria ahora</button>';
       }
 
       // Reabrir para recruitment_failed (solo propietario)
       if (vr.is_proposer && p.plan_status === 'recruitment_failed') {
-        html += '<button class="btn btn-primary btn-sm" id="reopenBtn" style="background:#28a745;color:white">Reabrir Cotizacion (+14 dias)</button>';
+        html += '<button class="btn btn-primary btn-sm" id="reopenBtn" style="background:#28a745;color:white">Reabrir la convocatoria (14 días más)</button>';
       }
 
-      // Programar Reunion Final (solo el propietario; solo si no esta agendada).
+      // Programar la reunión final (solo el propietario; solo si no esta agendada).
       // La cascada ya no agenda automaticamente -- el propietario elige fecha,
       // hora y una nota opcional que llega como DM interno al equipo.
       if (vr.is_proposer && ['fully_staffed','pending_signoff'].includes(p.plan_status) && !existingMeeting) {
-        html += '<button class="btn btn-primary btn-sm" id="scheduleMeetingBtn" style="background:#7b1fa2;color:white">Programar Reunion Final</button>';
+        html += '<button class="btn btn-primary btn-sm" id="scheduleMeetingBtn" style="background:#7b1fa2;color:white">Programar la reunión final</button>';
       }
 
       // Stage 2 -- firma. Cada miembro firma su propio compromiso; este boton
       // es para el propietario Y los participantes. NO es una modificacion del
       // proyecto, es un consentimiento individual.
       if (['pending_signoff','fully_staffed'].includes(p.plan_status) && (vr.is_proposer || vr.is_participant)) {
-        html += '<button class="btn btn-primary btn-sm" id="signoffBtn" style="background:#28a745">Firmar Plan</button>';
-        html += '<button class="btn btn-outline btn-sm" id="signoffStatusBtn">Estado de Firmas</button>';
+        html += '<button class="btn btn-primary btn-sm" id="signoffBtn" style="background:#28a745">Firmar el plan</button>';
+        html += '<button class="btn btn-outline btn-sm" id="signoffStatusBtn">Estado de las firmas</button>';
       }
       // Enmendar Plan: solo el propietario (modifica el proyecto e invalida firmas).
       if (vr.is_proposer && ['fully_staffed','pending_signoff'].includes(p.plan_status)) {
-        html += '<button class="btn btn-outline btn-sm" id="amendPlanBtn" style="border-color:#7b1fa2;color:#7b1fa2">Enmendar Plan (re-firma)</button>';
+        html += '<button class="btn btn-outline btn-sm" id="amendPlanBtn" style="border-color:#7b1fa2;color:#7b1fa2">Enmendar el plan (hay que volver a firmar)</button>';
       }
       // Versiones del Plan: historial de solo lectura, visible al propietario
       // y a los participantes para que vean cambios sin poder enmendar.
@@ -4883,7 +5366,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
 
       // Stage 3 -- workspace (auto-init on signoff, button is just shortcut)
       if (['executing','signed_off','completed'].includes(p.plan_status) && (vr.is_proposer || vr.is_participant || vr.is_superadmin)) {
-        html += '<button class="btn btn-primary btn-sm" id="openWorkspaceBtn" style="background:#1565c0">Abrir Workspace</button>';
+        html += '<button class="btn btn-primary btn-sm" id="openWorkspaceBtn" style="background:#1565c0">Abrir el espacio de trabajo</button>';
       }
       html += '</div>';
       html += '<div id="projActionMsg" style="margin-top:10px"></div>';
@@ -4956,17 +5439,12 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       });
 
       var publishDraftBtn = document.getElementById('publishDraftBtn');
-      if (publishDraftBtn) publishDraftBtn.addEventListener('click', async function() {
-        var msg = document.getElementById('projActionMsg');
-        msg.innerHTML = '<div class="text-muted text-sm">Publishing plan...</div>';
-        try {
-          var r = await apiFetch('/projects/'+id+'/publish', { method:'POST' });
-          if (r.success) {
-            msg.innerHTML = '<div class="success-msg">Plan published. Project is now visible to all chamber members.</div>';
-            setTimeout(function(){ showProjectDetail(id); }, 1200);
-          } else { msg.innerHTML = '<div class="error-msg">'+(r.error||'Error')+'</div>'; }
-        } catch(e) { msg.innerHTML = '<div class="error-msg">'+esc(e.message)+'</div>'; }
+      if (publishDraftBtn) publishDraftBtn.addEventListener('click', function() {
+        window._currentDraftPlan = JSON.parse(JSON.stringify(p.plan_json));
+        window._currentDraftProjectId = id;
+        showPublishModal(id, p.visibility);
       });
+      wireProjectExtras(id, p, vr);
 
       // Re-open bidding (recovers a recruitment_failed project)
       var reopenBtn = document.getElementById('reopenBtn');
@@ -5011,27 +5489,7 @@ td { padding:10px 12px; border-bottom:1px solid var(--gray-200); }
       });
 
       var inviteBtn = document.getElementById('inviteMatchesBtn');
-      if (inviteBtn) inviteBtn.addEventListener('click', async function() {
-        var msg = document.getElementById('projActionMsg');
-        msg.innerHTML = '<div class="text-muted text-sm">Running AI matching across the chamber...</div>';
-        try {
-          var r = await apiFetch('/projects/'+id+'/invite-matches', { method:'POST', body:JSON.stringify({ top_n: 3 }) });
-          if (r.success) {
-            var d = r.data;
-            var h = '<div class="success-msg">Invited '+d.invitations_created+' members across '+d.by_role.length+' roles.</div>';
-            h += '<div style="background:var(--gray-50);padding:12px;border-radius:6px;font-size:12px;margin-top:8px;max-height:280px;overflow-y:auto">';
-            d.by_role.forEach(function(rl) {
-              h += '<div style="margin-bottom:10px"><strong>'+esc(rl.role_title||'Role')+'</strong>'+(rl.must_have?' <span style="background:var(--red);color:white;padding:1px 6px;border-radius:3px;font-size:9px">MUST</span>':'')+'</div>';
-              rl.invitees.forEach(function(inv) {
-                h += '<div class="text-sm" style="margin-left:12px">&middot; '+esc(inv.name)+' ('+(Math.round(inv.score*100))+'% match)'+(inv.existing?' <em>[already invited]</em>':'')+'</div>';
-              });
-            });
-            h += '</div>';
-            msg.innerHTML = h;
-            setTimeout(function(){ showProjectDetail(id); }, 2000);
-          } else { msg.innerHTML = '<div class="error-msg">'+(r.error||'Error')+'</div>'; }
-        } catch(e) { msg.innerHTML = '<div class="error-msg">'+esc(e.message)+'</div>'; }
-      });
+      if (inviteBtn) inviteBtn.addEventListener('click', function() { showCandidatesModal(id, false); });
 
       // Stage 2 handlers -- el propietario abre un formulario para agendar
       var scheduleBtn = document.getElementById('scheduleMeetingBtn');
