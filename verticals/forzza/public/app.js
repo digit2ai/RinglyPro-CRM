@@ -197,7 +197,7 @@
     if (S.me.user.must_change) return renderChangePassword();
     await loadCat();
     shell();
-    go(location.hash.slice(1) || 'tablero');
+    go(location.hash.slice(1) || 'marcador');
     mountDalia();
   }
   /* Dalia: el orbe de Digit2AI. Se escribe la pregunta y responde por texto y por voz, con los datos de esta empresa. */
@@ -224,13 +224,14 @@
 
   const VIEWS = [
     ['url:guia-usuario.html', 'Guía de usuario'],
+    ['grp', 'El Marcador'], ['marcador', 'El Marcador'], ['area', 'Mi área'], ['clasificar', 'Clasificar el banco'], ['efectivo', 'Gasto en efectivo'], ['recibos', 'Recibos y corte de caja'], ['candado', 'Candado de cobranza'],
     ['grp', 'Capital'], ['tablero', 'Tablero (Actual)'], ['proyeccion', 'Proyección (Futuro)'], ['simular', '¿Tomo este pedido?'],
     ['grp', 'Cuentas'], ['cxc', 'Por cobrar'], ['cxp', 'Por pagar'], ['bancos', 'Bancos'], ['fijos', 'Gastos fijos'],
     ['grp', 'Datos'], ['cargar', 'Importar archivos'], ['url:guia-carga.html', 'Guía para importar archivos'],
     ['grp', 'Operación'], ['sicar_resumen', 'Compras y ventas'],
     ['grp', 'Reportes'], ['reportes', 'Mis reportes'], ['reporte_nuevo', 'Nuevo reporte'],
     ['grp', 'Catálogos'], ['clientes', 'Clientes'], ['proveedores', 'Proveedores'],
-    ['grp', 'Ajustes'], ['ajustes', 'Reserva y aprobación'], ['usuarios', 'Usuarios'], ['cuenta', 'Mi cuenta'], ['url:guia-conexion-sicar.pdf', 'Guía: conexión con SICAR']
+    ['grp', 'Ajustes'], ['ajustes', 'Reserva y aprobación'], ['ajustes_marcador', 'Ajustes del marcador'], ['usuarios', 'Usuarios'], ['cuenta', 'Mi cuenta'], ['url:guia-conexion-sicar.pdf', 'Guía: conexión con SICAR']
   ];
   // Menú por categorías: TODAS plegadas por omisión (dueño 2026-11-23); se recuerda en este equipo cuáles abrió la persona.
   // La categoría de la pantalla abierta siempre se ve.
@@ -296,7 +297,7 @@
     v = String(v || ''); S.arg = null;
     if (v.includes('/')) { const k = v.indexOf('/'); S.arg = decodeURIComponent(v.slice(k + 1)); v = v.slice(0, k); }
     v = ALIAS[v] || v;
-    if (!R[v]) v = 'tablero';
+    if (!R[v]) v = 'marcador';
     const antes = S.view; S.view = v;
     document.body.classList.toggle('vista-llena', v === 'sicar_web');
     if (v === 'sicar_web' && antes !== 'sicar_web') setSide(true); // SICAR usa toda la pantalla
@@ -852,6 +853,7 @@
       <div><label>Banco</label><input name="banco" value="${esc(c.banco || '')}"></div><div><label>Últimos 4 dígitos</label><input name="terminacion" maxlength="4" value="${esc(c.terminacion || '')}"></div>
       <div><label>Tipo</label><select name="tipo">${['cheques', 'tarjeta', 'efectivo', 'inversion'].map((k) => `<option${c.tipo === k ? ' selected' : ''}>${k}</option>`).join('')}</select></div>
       <div><label>Uso</label><select name="uso">${[['cobranza', 'Cobranza (aquí pagan los clientes)'], ['operacion', 'Operación'], ['personal', 'Personal'], ['otro', 'Otro']].map(([k, l]) => `<option value="${k}"${c.uso === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div><label>Bolsa del dinero</label><select name="bolsa">${[['', 'Sin definir'], ['fiscal', 'Cuenta fiscal'], ['no_fiscal', 'Cuenta no fiscal (débito)'], ['efectivo', 'Efectivo']].map(([k, l]) => `<option value="${k}"${(c.bolsa || '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       <div><label><input type="checkbox" name="incluir" style="width:auto"${c.incluir !== false ? ' checked' : ''}> Suma al efectivo de la empresa</label></div>
       <div class="wide"><label>Notas</label><input name="notas" value="${esc(c.notas || '')}"></div></div>`; };
     main().onclick = async (e) => {
@@ -898,6 +900,7 @@
     const cats = S.me.categorias_fijo;
     const form = (f) => { f = f || {}; return `<div class="form"><div class="wide"><label>Concepto</label><input name="concepto" value="${esc(f.concepto || '')}" placeholder="Nómina, IMSS, renta, mensualidad del camión…"></div>
       <div><label>Categoría</label><select name="categoria">${cats.map((k) => `<option value="${k}"${f.categoria === k ? ' selected' : ''}>${esc(CAT_LBL[k] || k)}</option>`).join('')}</select></div>
+      <div><label>Bolsa del dinero</label><select name="bolsa">${[['', 'Sin definir'], ['fiscal', 'Cuenta fiscal'], ['no_fiscal', 'Cuenta no fiscal (débito)'], ['efectivo', 'Efectivo']].map(([k, l]) => `<option value="${k}"${(f.bolsa || '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       <div><label>Monto</label><input name="monto" inputmode="decimal" value="${esc(f.monto || '')}"></div>
       <div><label>Frecuencia</label><select name="frecuencia">${Object.entries(FREC).map(([k, l]) => `<option value="${k}"${f.frecuencia === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       <div><label>Día (mensual: 1-31 · semanal: 1=lunes … 7=domingo)</label><input name="dia" type="number" min="1" max="31" value="${esc(f.dia || '')}"></div>
@@ -1396,14 +1399,17 @@
       const form = (x) => { x = x || {}; return `<div class="form"><div class="wide"><label>Nombre</label><input name="nombre" value="${esc(x.nombre || '')}"></div>
         <div><label>RFC</label><input name="rfc" value="${esc(x.rfc || '')}"></div><div><label>WhatsApp / teléfono</label><input name="telefono" value="${esc(x.telefono || '')}" placeholder="10 dígitos"></div>
         <div><label>Días de crédito</label><input name="dias_credito" type="number" min="0" value="${esc(x.dias_credito == null ? '' : x.dias_credito)}"></div>
-        ${cli ? `<div><label>Límite de crédito</label><input name="limite_credito" inputmode="decimal" value="${esc(x.limite_credito || '')}"></div>` : ''}
+        <div><label>Límite de crédito</label><input name="limite_credito" inputmode="decimal" value="${esc(x.limite_credito || '')}"></div>
+        ${cli ? `<div><label>Cómo paga normalmente</label><select name="forma_pago">${[['', 'Que lo aprenda de SICAR'], ['efectivo', 'Efectivo'], ['tarjeta', 'Tarjeta en terminal'], ['debito', 'Transferencia a cuenta no fiscal (sin factura)'], ['fiscal', 'Transferencia a cuenta fiscal (con factura)']].map(([k, l]) => `<option value="${k}"${(x.forma_pago || '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div><label>Cobranza complicada</label><select name="complicada">${[['', 'Según la regla'], ['si', 'Sí, marcarlo'], ['no', 'No, quitarlo']].map(([k, l]) => `<option value="${k}"${(x.complicada || '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`
+        : `<div><label>Cómo se le paga</label><select name="clase_pago">${[['', 'Sin definir'], ['fiscal', 'Cuenta fiscal (con factura)'], ['efectivo', 'Efectivo (sin factura)']].map(([k, l]) => `<option value="${k}"${(x.clase_pago || '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`}
         <div class="wide"><label>Notas</label><input name="notas" value="${esc(x.notas || '')}"></div>${x.id ? `<div><label><input type="checkbox" name="active" style="width:auto"${x.active ? ' checked' : ''}> Activo</label></div>` : ''}</div>`; };
       main().innerHTML = `<h1>${titulo}</h1>${conS ? `<p class="sub">${rows.filter((x) => x.saldo_sicar).length} con saldo según SICAR: <b>${c$(totS)}</b> · vencido <b>${c$(totV)}</b>. Ordenados de mayor a menor saldo.</p>` : ''}${canEdit() ? `<div class="card row"><button class="btn primary" id="nuevo">Agregar</button></div>` : ''}
-        <div class="card tbl">${rows.length ? `<table class="cards"><thead><tr><th>Nombre</th><th>RFC</th><th>Teléfono</th><th class="n">Días de crédito</th>${cli ? '<th class="n">Límite</th>' : ''}${conS ? '<th class="n">Saldo SICAR</th><th class="n">Vencido</th>' : ''}<th></th></tr></thead><tbody>
+        <div class="card tbl">${rows.length ? `<table class="cards"><thead><tr><th>Nombre</th><th>RFC</th><th>Teléfono</th><th class="n">Días de crédito</th><th class="n">Límite</th>${conS ? '<th class="n">Saldo SICAR</th><th class="n">Vencido</th>' : ''}<th></th></tr></thead><tbody>
         ${rows.map((x) => `<tr><td data-l="Nombre">${esc(x.nombre)}${x.active ? '' : ' <span class="pill">inactivo</span>'}</td><td data-l="RFC">${esc(x.rfc || '—')}</td><td data-l="Teléfono">${esc(x.telefono || '—')}</td>
-          <td class="n" data-l="Días">${x.dias_credito == null ? '—' : x.dias_credito}</td>${cli ? `<td class="n" data-l="Límite">${x.limite_credito ? p$(x.limite_credito) : '—'}</td>` : ''}
+          <td class="n" data-l="Días">${x.dias_credito == null ? '—' : x.dias_credito}</td><td class="n" data-l="Límite">${x.limite_credito ? p$(x.limite_credito) : '—'}</td>
           ${conS ? `<td class="n" data-l="Saldo SICAR">${x.saldo_sicar != null ? c$(x.saldo_sicar) : '—'}</td><td class="n" data-l="Vencido"${x.vencido_sicar ? ' style="color:var(--bad)"' : ''}>${x.vencido_sicar != null ? c$(x.vencido_sicar) : '—'}</td>` : ''}
-          <td data-l="" class="right">${canEdit() ? `<button class="btn small" data-ed="${x.id}">Editar</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Vacío. También se crean solos al capturar o importar documentos.</p>'}</div>`;
+          <td data-l="" class="right">${cli ? `<a class="btn small" href="#estado/${x.id}">Estado de cuenta</a> ` : ''}${canEdit() ? `<button class="btn small" data-ed="${x.id}">Editar</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Vacío. También se crean solos al capturar o importar documentos.</p>'}</div>`;
       const reload = () => go(S.view);
       const nuevo = document.getElementById('nuevo');
       if (nuevo) nuevo.onclick = () => {
@@ -1448,21 +1454,28 @@
     main().innerHTML = `<h1>Usuarios</h1>
       <div class="card"><form id="f" class="form"><div><label>Correo</label><input name="email" type="email" required></div><div><label>Nombre</label><input name="name"></div>
         <div><label>Rol</label><select name="role">${['capturista', 'contador'].concat(S.me.user.role === 'owner' ? ['director'] : []).map((r) => `<option value="${r}">${ROL[r]}</option>`).join('')}</select></div>
+        <div class="wide"><label>Áreas de trabajo</label>${areasChecks([])}</div>
         <div><button class="btn primary">Crear</button></div><div class="err wide"></div><div class="wide" id="pw"></div></form></div>
       <div class="card tbl"><table class="cards"><thead><tr><th>Correo</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
-      ${us.map((u) => `<tr><td data-l="Correo">${esc(u.email)}${u.name ? '<div class="muted">' + esc(u.name) + '</div>' : ''}</td><td data-l="Rol">${ROL[u.role]}</td>
+      ${us.map((u) => `<tr><td data-l="Correo">${esc(u.email)}${u.name ? '<div class="muted">' + esc(u.name) + '</div>' : ''}</td><td data-l="Rol">${ROL[u.role]}${(u.areas || []).length ? '<div class="muted">' + u.areas.map((a) => esc(AREAS[a] || a)).join(', ') + '</div>' : ''}</td>
         <td data-l="Estado">${u.active ? '<span class="pill ok">activo</span>' : '<span class="pill">inactivo</span>'}${u.must_change ? ' <span class="pill warn">debe cambiar contraseña</span>' : ''}</td>
-        <td data-l="" class="right">${u.role !== 'owner' && u.id !== S.me.user.id ? `<button class="btn small" data-reset="${u.id}">Nueva contraseña</button> <button class="btn small" data-act="${u.id}">${u.active ? 'Desactivar' : 'Activar'}</button>` : ''}</td></tr>`).join('')}
+        <td data-l="" class="right">${u.role !== 'owner' && u.id !== S.me.user.id ? `<button class="btn small" data-areas="${u.id}">Áreas</button> <button class="btn small" data-reset="${u.id}">Nueva contraseña</button> <button class="btn small" data-act="${u.id}">${u.active ? 'Desactivar' : 'Activar'}</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>`;
     const f = document.getElementById('f');
     f.onsubmit = async (e) => {
       e.preventDefault();
-      try { const r = await api('usuarios', { method: 'POST', body: formData(f) }); f.reset(); document.getElementById('pw').innerHTML = `<div class="note">Contraseña temporal de <b>${esc(r.email)}</b>: <code>${esc(r.password_temporal)}</code>. Se muestra una sola vez; al entrar la cambia.</div>`; }
+      try { const r = await api('usuarios', { method: 'POST', body: { ...formData(f), areas: areasLeidas(f) } }); f.reset(); document.getElementById('pw').innerHTML = `<div class="note">Contraseña temporal de <b>${esc(r.email)}</b>: <code>${esc(r.password_temporal)}</code>. Se muestra una sola vez; al entrar la cambia.</div>`; }
       catch (er) { f.querySelector('.err').textContent = errMsg(er); }
     };
     main().onclick = async (e) => {
-      const b = e.target.closest('[data-reset],[data-act]'); if (!b) return;
-      const u = us.find((x) => String(x.id) === (b.dataset.reset || b.dataset.act));
+      const b = e.target.closest('[data-reset],[data-act],[data-areas]'); if (!b) return;
+      const u = us.find((x) => String(x.id) === (b.dataset.reset || b.dataset.act || b.dataset.areas));
+      if (b.dataset.areas) {
+        const m = modal(`<h2 style="margin-top:0">Áreas de ${esc(u.name || u.email)}</h2><p class="muted">Lo que verá en «Mi área». No cambia lo que puede hacer: eso lo decide el rol.</p>${areasChecks(u.areas || [])}
+          <div class="row" style="margin-top:12px"><button class="btn primary" id="ok">Guardar</button><button class="btn" data-close>Cancelar</button></div><div class="err"></div>`);
+        m.querySelector('#ok').onclick = async () => { try { await api('usuarios/' + u.id, { method: 'PATCH', body: { areas: areasLeidas(m) } }); m.remove(); R.usuarios(); } catch (er) { m.querySelector('.err').textContent = errMsg(er); } };
+        return;
+      }
       try {
         if (b.dataset.reset) { const r = await api('usuarios/' + u.id, { method: 'PATCH', body: { reset: true } }); alert(`Contraseña temporal de ${u.email}: ${r.password_temporal}\nSe muestra una sola vez.`); }
         else { await api('usuarios/' + u.id, { method: 'PATCH', body: { active: !u.active } }); R.usuarios(); }
@@ -1476,6 +1489,254 @@
     const f = document.getElementById('f');
     if (f) f.onsubmit = async (e) => { e.preventDefault(); try { await api('auth/password', { method: 'POST', body: formData(f) }); f.reset(); f.querySelector('.okmsg').textContent = 'Contraseña cambiada.'; } catch (er) { f.querySelector('.err').textContent = errMsg(er); } };
   };
+
+  /* ══ El Marcador (28-dic-2026): la brújula del negocio, áreas, banco clasificado, efectivo, recibos y candado ══ */
+  const AREAS = { cobranza: 'Cobranza y facturación', pagos: 'Pagos y proveedores', almacen: 'Almacén y repartos', revision: 'Revisión y resumen' };
+  const areasChecks = (sel) => `<div class="mk-areas">${Object.entries(AREAS).map(([k, l]) => `<label><input type="checkbox" data-area="${k}"${sel.includes(k) ? ' checked' : ''}> ${l}</label>`).join('')}</div>`;
+  const areasLeidas = (root) => Array.from(root.querySelectorAll('[data-area]:checked')).map((x) => x.dataset.area);
+  const SEM = { verde: ['Verde', VERDE], amarillo: ['Amarillo', AMBAR], rojo: ['Rojo', ROJO] };
+  const TIPO_G = { GO: 'Gasto operativo', GF: 'Gasto financiero', GNO: 'Gasto no operativo', SOC: 'Socios y capital', OTRO: 'Otros sin tipo' };
+  const FORMA_L = { efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta', otro: 'Otro' };
+  const tres = (o) => `<div class="mk-tres"><span>Hoy <b>${c$(o.hoy)}</b></span><span>Semana <b>${c$(o.semana)}</b></span><span>Mes <b>${c$(o.mes)}</b></span></div>`;
+  const mkAlertas = (al) => al.length ? al.map((a) => `<div class="al ${a.nivel}">${esc(a.texto)}${a.enlace ? ` <a href="#${a.enlace}">Ver</a>` : ''}</div>`).join('') : '';
+  const barra = (pct, col) => `<div class="hb-t"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%;background:${col || NAVY}"></i></div>`;
+  async function datosMarcador() {
+    const q = new URLSearchParams(); if (S.mkFecha) q.set('fecha', S.mkFecha); if (S.mkDias) q.set('dias', S.mkDias);
+    return api('marcador?' + q.toString());
+  }
+  function bolsasHtml(b) {
+    const f = b.faltantes || {};
+    return `<div class="grid three">${b.bolsas.map((x) => `<div class="card kpi ${x.queda < 0 ? 'bad' : ''}"><div class="l">${esc(x.etiqueta)}</div><div class="v">${c$(x.queda)}</div>
+        <div class="n">Hoy ${c$(x.saldo)} · entra ${c$(x.entra)} · sale ${c$(x.sale)}</div></div>`).join('')}</div>
+      ${b.consejos.map((c) => `<div class="al ${c.nivel}">${esc(c.texto)}</div>`).join('') || '<p class="muted">Sin pagos ni cobros agendados en estos días.</p>'}
+      ${(f.cuentas_sin_bolsa || []).length || (f.cuentas_sin_saldo || []).length || (f.proveedores_sin_clase || []).length || (f.clientes_sin_forma || []).length ? `<details class="mk-falt"><summary>Datos que faltan para que la recomendación sea completa</summary>
+        ${(f.cuentas_sin_saldo || []).length ? `<p><b>Caja sin el efectivo de hoy capturado (no suma):</b> ${f.cuentas_sin_saldo.map(esc).join(', ')}. Captúralo en <a href="#bancos">Bancos</a>.</p>` : ''}${(f.cuentas_sin_bolsa || []).length ? `<p><b>Cuentas sin bolsa:</b> ${f.cuentas_sin_bolsa.map(esc).join(', ')}. Defínelas en <a href="#bancos">Bancos</a> (Editar).</p>` : ''}
+        ${(f.proveedores_sin_clase || []).length ? `<p><b>Proveedores sin saber si se les paga fiscal o en efectivo:</b> ${f.proveedores_sin_clase.map(esc).join(', ')}. Defínelo en <a href="#proveedores">Proveedores</a>.</p>` : ''}
+        ${(f.clientes_sin_forma || []).length ? `<p><b>Clientes sin forma de pago conocida:</b> ${f.clientes_sin_forma.map(esc).join(', ')}. Cobranza lo confirma en <a href="#clientes">Clientes</a>.</p>` : ''}</details>` : ''}`;
+  }
+  function pagosHtml(lista) {
+    return lista.length ? `<table class="cards"><thead><tr><th>Fecha</th><th>A quién</th><th>Bolsa</th><th class="n">Monto</th></tr></thead><tbody>${lista.map((p) => `<tr>
+      <td data-l="Fecha">${fmtC(p.fecha)}${p.vencido ? ' <span class="pill bad">vencido</span>' : ''}</td><td data-l="A quién">${esc(p.quien)}${p.folio ? ' · ' + esc(p.folio) : ''}${p.sobre_limite ? ' <span class="pill warn">pasado de límite</span>' : ''}${p.tipo === 'fijo' ? ' <span class="pill">fijo</span>' : ''}</td>
+      <td data-l="Bolsa">${p.bolsa ? esc({ fiscal: 'Fiscal', no_fiscal: 'No fiscal', efectivo: 'Efectivo' }[p.bolsa]) : '<span class="muted">sin definir</span>'}</td><td class="n" data-l="Monto">${c$(p.monto)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Nada por pagar en estos días.</p>';
+  }
+  function complicadosHtml(lista) {
+    return lista.length ? `<table class="cards"><thead><tr><th>Cliente</th><th class="n">Vencido</th><th>Último abono</th><th></th></tr></thead><tbody>${lista.map((c) => `<tr>
+      <td data-l="Cliente">${esc(c.cliente)}${c.origen === 'marcado' ? ' <span class="pill">marcado a mano</span>' : ''}</td><td class="n" data-l="Vencido">${c$(c.vencido)}</td>
+      <td data-l="Último abono">${c.ultimo_abono ? fmtF(c.ultimo_abono) + ` (${c.dias_sin_abonar} días)` : 'Nunca'}</td><td data-l="" class="right"><a class="btn small" href="#estado/${c.cliente_id}">Estado de cuenta</a></td></tr>`).join('')}</tbody></table>` : '<p class="empty">Ningún cliente en cobranza complicada.</p>';
+  }
+
+  R.marcador = async function () {
+    const d = await datosMarcador();
+    const meta = d.meta_mes != null ? `<div class="n">Meta del mes ${c$(d.meta_mes)} · ${d.avance_meta}%</div>${barra(d.avance_meta, d.avance_meta >= 100 ? VERDE : NAVY)}` : '<div class="n">Sin meta del mes (Ajustes del marcador)</div>';
+    const semDots = Object.entries(d.semaforo).map(([t, s]) => `<span class="mk-dot" style="background:${s.estado ? SEM[s.estado][1] : '#cbd5e1'}" title="${TIPO_G[t]}: ${s.estado ? SEM[s.estado][0] : 'sin límite'}"></span>`).join('');
+    const ag = d.por_cobrar.rangos;
+    main().innerHTML = `<div class="mk-head"><div><h1>El Marcador</h1><p class="sub">Ventas, gastos, cobranza, por cobrar, pagos y adquisiciones en un solo lugar. SICAR al <b>${d.fecha_sicar ? fmtF(d.fecha_sicar) : 'sin datos'}</b> · banco al <b>${d.banco_hasta ? fmtF(d.banco_hasta) : 'sin datos'}</b>.</p></div>
+      <div class="row noprint"><input type="date" id="mkf" value="${d.hoy}" aria-label="Fecha"><select id="mkd" aria-label="Días por delante">${[7, 14, 30].map((n) => `<option value="${n}"${n === d.dias ? ' selected' : ''}>Próximos ${n} días</option>`).join('')}</select><button class="btn" onclick="print()">Imprimir</button></div></div>
+      ${mkAlertas(d.alertas)}
+      <div class="grid mk-tiles">
+        <a class="card kpi mk-tile" href="#sicar_resumen"><div class="l">Ventas al momento</div><div class="v">${c$(d.ventas.hoy)}</div>${tres(d.ventas)}<div class="n">Utilidad del mes ${c$(d.utilidad.mes)}</div>${meta}</a>
+        <a class="card kpi mk-tile" href="#clasificar"><div class="l">Gastos ${semDots}</div><div class="v">${c$(d.gastos.mes.total)}</div><div class="mk-tres"><span>Hoy <b>${c$(d.gastos.hoy.total)}</b></span><span>Semana <b>${c$(d.gastos.semana.total)}</b></span><span>Mes <b>${c$(d.gastos.mes.total)}</b></span></div>
+          <div class="n">${d.sin_clasificar.n ? `${d.sin_clasificar.n} cargos sin clasificar (${c$(d.sin_clasificar.monto)})` : 'Todo el banco clasificado'}</div></a>
+        <a class="card kpi mk-tile" href="#recibos"><div class="l">Cobranza</div><div class="v">${c$(d.cobranza.hoy)}</div>${tres(d.cobranza)}<div class="n">Del mes: ${Object.entries(d.cobranza.por_forma).filter(([, v]) => v).map(([k, v]) => `${FORMA_L[k]} ${c$(v)}`).join(' · ') || 'sin cobros'}</div></a>
+        <a class="card kpi mk-tile" href="#cxc"><div class="l">Pendiente de cobro</div><div class="v">${c$(d.por_cobrar.total)}</div><div class="n">Vencido <b style="color:var(--bad)">${c$(d.por_cobrar.vencido)}</b> · ${d.por_cobrar.n} notas</div>
+          <div class="n">Cobranza complicada: <b>${d.complicados.n}</b> clientes, ${c$(d.complicados.total)} vencido</div></a>
+        <a class="card kpi mk-tile" href="#cxp"><div class="l">Pagos</div><div class="v">${c$(d.pagos.por_hacer.total)}</div><div class="n">Por hacer en ${d.dias} días${d.pagos.por_hacer.vencido ? ` · <b style="color:var(--bad)">${c$(d.pagos.por_hacer.vencido)} vencido</b>` : ''}</div>
+          <div class="mk-tres"><span>Hechos hoy <b>${c$(d.pagos.hechos.hoy)}</b></span><span>Semana <b>${c$(d.pagos.hechos.semana)}</b></span><span>Mes <b>${c$(d.pagos.hechos.mes)}</b></span></div></a>
+        <a class="card kpi mk-tile" href="#sicar_resumen"><div class="l">Adquisiciones</div><div class="v">${c$(d.adquisiciones.hoy)}</div>${tres(d.adquisiciones)}<div class="n">Compras de material registradas en SICAR</div></a>
+      </div>
+      <div class="card"><h2>Bolsas de dinero y recomendaciones <span class="muted" style="font-weight:400">próximos ${d.dias} días</span></h2>${bolsasHtml(d.bolsas)}</div>
+      <div class="grid two">
+        <div class="card"><h2>Semáforo de gastos del mes</h2><table class="cards"><thead><tr><th>Tipo</th><th class="n">Monto</th><th class="n">Amarillo desde</th><th class="n">Rojo arriba de</th><th>Estado</th></tr></thead><tbody>
+          ${Object.entries(d.semaforo).map(([t, s]) => `<tr><td data-l="Tipo">${TIPO_G[t]}</td><td class="n" data-l="Monto">${c$(s.monto)}</td><td class="n" data-l="Amarillo">${s.amarillo != null ? c$(s.amarillo) : '—'}</td><td class="n" data-l="Rojo">${s.rojo != null ? c$(s.rojo) : '—'}</td>
+            <td data-l="Estado">${s.estado ? `<span class="pill" style="background:${SEM[s.estado][1]};color:#fff">${SEM[s.estado][0]}</span>` : '<span class="muted">sin límite</span>'}</td></tr>`).join('')}
+          ${d.gastos.mes.tipos.OTRO ? `<tr><td data-l="Tipo">${TIPO_G.OTRO}</td><td class="n" data-l="Monto">${c$(d.gastos.mes.tipos.OTRO)}</td><td colspan="3" class="muted">Clasifícalos con un tipo de gasto</td></tr>` : ''}</tbody></table>
+          ${d.gas_sicar.mes ? `<p class="muted">Además hay ${c$(d.gas_sicar.mes)} registrados como gasto (GAS) en SICAR este mes; no se suman para no contarlos dos veces.</p>` : ''}</div>
+        <div class="card"><h2>Antigüedad de lo que te deben</h2>${Object.values(ag).map((r) => `<div class="hb"><span class="hb-l">${esc(r.etiqueta)}</span>${barra(d.por_cobrar.total ? (r.monto / d.por_cobrar.total) * 100 : 0, /Vence|Por vencer/.test(r.etiqueta) ? NAVY : ROJO)}<span class="hb-v">${c$(r.monto)}</span></div>`).join('')}</div>
+      </div>
+      <div class="grid two">
+        <div class="card"><h2>Pagos por hacer <span class="muted" style="font-weight:400">en orden sugerido</span></h2>${pagosHtml(d.pagos.por_hacer.lista)}</div>
+        <div class="card"><h2>Cobranza complicada <span class="muted" style="font-weight:400">${d.complicados.dias} días sin abonar y sin promesa</span></h2>${complicadosHtml(d.complicados.lista)}</div>
+      </div>
+      ${d.sobre_limite.length ? `<div class="card"><h2>Proveedores arriba de su límite de crédito</h2><table class="cards"><thead><tr><th>Proveedor</th><th class="n">Saldo</th><th class="n">Límite</th><th class="n">Exceso</th></tr></thead><tbody>${d.sobre_limite.map((p) => `<tr><td data-l="Proveedor">${esc(p.proveedor)}</td><td class="n" data-l="Saldo">${c$(p.saldo)}</td><td class="n" data-l="Límite">${c$(p.limite)}</td><td class="n" data-l="Exceso" style="color:var(--bad)">${c$(p.exceso)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <p class="muted">Ventas, cobranza, por cobrar y compras salen de SICAR. Gastos y pagos salen del banco clasificado y de los gastos en efectivo. Las recomendaciones salen de reglas fijas, no de un modelo.</p>`;
+    document.getElementById('mkf').onchange = (e) => { S.mkFecha = e.target.value === hoy() ? null : e.target.value; R.marcador(); };
+    document.getElementById('mkd').onchange = (e) => { S.mkDias = e.target.value; R.marcador(); };
+  };
+
+  R.area = async function () {
+    const mias = (S.me.user.areas || []).filter((a) => AREAS[a]);
+    const ver = mias.length && !canAdmin() ? mias : Object.keys(AREAS);
+    const act = ver.includes(S.arg) ? S.arg : ver[0];
+    const d = await datosMarcador();
+    let cuerpo = '';
+    if (act === 'cobranza') cuerpo = `<div class="grid">${kpi('Te deben', c$(d.por_cobrar.total), 'Vencido ' + c$(d.por_cobrar.vencido))}${kpi('Cobrado hoy', c$(d.cobranza.hoy), 'Mes ' + c$(d.cobranza.mes))}${kpi('Recibos de hoy', String(d.recibos_hoy.n), c$(d.recibos_hoy.monto))}${kpi('Cobranza complicada', String(d.complicados.n), c$(d.complicados.total) + ' vencido')}</div>
+      <div class="card row"><a class="btn primary" href="#recibos">Hacer un recibo</a><a class="btn" href="#clientes">Clientes y estados de cuenta</a><a class="btn" href="#clasificar">Clasificar el banco</a><a class="btn" href="#efectivo">Gasto en efectivo</a></div>
+      <div class="card"><h2>Cobranza complicada</h2>${complicadosHtml(d.complicados.lista)}</div>`;
+    else if (act === 'pagos') cuerpo = `<div class="grid">${kpi('Por pagar en ' + d.dias + ' días', c$(d.pagos.por_hacer.total), d.pagos.por_hacer.vencido ? c$(d.pagos.por_hacer.vencido) + ' vencido' : '', d.pagos.por_hacer.vencido ? 'bad' : '')}${kpi('Pagado esta semana', c$(d.pagos.hechos.semana), 'Mes ' + c$(d.pagos.hechos.mes))}${kpi('Debes en total', c$(d.pagos.por_pagar_total))}${kpi('Arriba de su límite', String(d.sobre_limite.length), d.sobre_limite[0] ? esc(d.sobre_limite[0].proveedor) : '')}</div>
+      <div class="card row"><a class="btn primary" href="#cxp">Por pagar</a><a class="btn" href="#proveedores">Proveedores (límite y forma de pago)</a><a class="btn" href="#clasificar">Clasificar el banco</a></div>
+      <div class="card"><h2>Bolsas de dinero</h2>${bolsasHtml(d.bolsas)}</div><div class="card"><h2>Agenda de pagos</h2>${pagosHtml(d.pagos.por_hacer.lista)}</div>`;
+    else if (act === 'almacen') cuerpo = `<div class="grid">${kpi('Compras de hoy', c$(d.adquisiciones.hoy))}${kpi('Esta semana', c$(d.adquisiciones.semana))}${kpi('Este mes', c$(d.adquisiciones.mes))}</div>
+      <div class="card row"><a class="btn" href="#efectivo">Gasto en efectivo (combustible, fletes)</a><a class="btn" href="#sicar_resumen">Compras y ventas</a></div>
+      <div class="note">Próxima etapa: la hoja de entradas de material (remisión, piezas, dañados, quebrados) se captura aquí y el programa la compara con la remisión, el estado de cuenta del proveedor y los precios acordados. Para eso falta la lista de precios acordados y una foto de la hoja ya llena.</div>`;
+    else {
+      const co = await api('corte');
+      const cajaN = co.caja ? co.caja.recibo_sin_sicar.length + co.caja.sicar_sin_recibo.length : null, trN = co.transferencias ? co.transferencias.sin_deposito.length : null;
+      cuerpo = `<div class="grid">${kpi('Ventas de hoy', c$(d.ventas.hoy), d.meta_mes != null ? `Mes ${c$(d.ventas.mes)} · ${d.avance_meta}% de la meta` : 'Mes ' + c$(d.ventas.mes))}${kpi('Cambios en SICAR por revisar', String(d.candado.sin_ver), '', d.candado.sin_ver ? 'bad' : '')}
+        ${kpi('Corte de caja (7 días)', cajaN == null ? 'Sin recibos' : cajaN ? cajaN + ' diferencias' : 'Cuadra', '', cajaN ? 'bad' : '')}${kpi('Transferencias sin depósito', trN == null ? 'Sin banco' : String(trN), '', trN ? 'bad' : '')}</div>
+        <div class="card row"><a class="btn primary" href="#marcador">El Marcador completo</a><a class="btn" href="#candado">Candado de cobranza</a><a class="btn" href="#recibos">Corte de caja</a></div>${mkAlertas(d.alertas)}`;
+    }
+    main().innerHTML = `<h1>Mi área</h1><div class="tabs">${ver.map((a) => `<a class="btn${a === act ? ' on' : ''}" href="#area/${a}">${AREAS[a]}</a>`).join('')}</div>${cuerpo}`;
+  };
+
+  R.clasificar = async function () {
+    S.clTipo = S.clTipo || 'salidas';
+    const d = await api('clasificar?tipo=' + S.clTipo);
+    const opc = `<option value="">¿Qué es?</option>` + d.clases.filter((c) => S.clTipo === 'entradas' ? ['cliente', 'traspaso', 'prestamo', 'aportacion', 'otro'].includes(c.clave) : true).map((c) => `<option value="${c.clave}">${esc(c.etiqueta)}${c.tipo ? ' · ' + c.tipo : ''}</option>`).join('');
+    main().innerHTML = `<h1>Clasificar el banco</h1><p class="sub">Cada cargo del estado de cuenta se marca una vez: gasto (con su tipo), pago a proveedor, combustible, socios o traspaso. Con «Recordar», la próxima vez esa contraparte se clasifica sola. ${d.aplicadas_ahora ? `<b>${d.aplicadas_ahora} se clasificaron solos ahora.</b>` : ''}</p>
+      <div class="tabs">${[['salidas', 'Cargos (salidas)'], ['entradas', 'Abonos (entradas)'], ['todos', 'Todos']].map(([k, l]) => `<button class="btn${S.clTipo === k ? ' on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+      ${d.grupos.length ? `<div class="card tbl"><table class="cards"><thead><tr><th>Contraparte o concepto</th><th class="n">Movimientos</th><th class="n">Total</th><th>¿Qué es?</th><th></th></tr></thead><tbody>
+        ${d.grupos.map((g, i) => `<tr><td data-l="Contraparte">${esc(g.ejemplo || '—')}</td><td class="n" data-l="Movimientos">${g.ids.length}</td><td class="n" data-l="Total">${c$(g.monto)}</td>
+          <td data-l="¿Qué es?"><select data-g="${i}">${opc}</select></td><td data-l="" class="right">${canEdit() ? `<label class="mk-rec"><input type="checkbox" data-r="${i}" checked> Recordar</label> <button class="btn small primary" data-ok="${i}">Guardar</button>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="card"><p class="empty">Nada por clasificar. Todo el banco tiene categoría.</p></div>'}
+      <div class="err"></div>
+      <div class="card"><h2>Reglas que ya aprendió</h2>${d.reglas.length ? `<table class="cards"><thead><tr><th>Contraparte</th><th>Se clasifica como</th><th></th></tr></thead><tbody>${d.reglas.map((r) => `<tr><td data-l="Contraparte">${esc(r.ejemplo || r.clave)}</td>
+        <td data-l="Clase">${esc((d.clases.find((c) => c.clave === r.clase) || {}).etiqueta || r.clase)}</td><td data-l="" class="right">${canEdit() ? `<button class="btn small danger" data-del="${r.id}">Quitar</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Aún ninguna.</p>'}</div>`;
+    main().onclick = async (e) => {
+      const t = e.target.closest('[data-tab]'); if (t) { S.clTipo = t.dataset.tab; return R.clasificar(); }
+      const del = e.target.closest('[data-del]'); if (del) { try { await api('reglas/' + del.dataset.del, { method: 'DELETE' }); R.clasificar(); } catch (er) { alert(errMsg(er)); } return; }
+      const okb = e.target.closest('[data-ok]'); if (!okb) return;
+      const i = okb.dataset.ok, g = d.grupos[i], clase = main().querySelector(`[data-g="${i}"]`).value;
+      if (!clase) { main().querySelector('.err').textContent = 'Elige qué es.'; return; }
+      okb.disabled = true;
+      try { await api('clasificar', { method: 'POST', body: { ids: g.ids, clase, recordar: main().querySelector(`[data-r="${i}"]`).checked } }); R.clasificar(); } catch (er) { okb.disabled = false; main().querySelector('.err').textContent = errMsg(er); }
+    };
+  };
+
+  R.efectivo = async function () {
+    const d = await api('efectivo');
+    main().innerHTML = `<h1>Gasto en efectivo</h1><p class="sub">Lo único de gastos que se captura a mano: lo que se paga en efectivo. Lo que sale del banco se toma del estado de cuenta.</p>
+      ${d.caja && !d.caja.saldo_capturado ? `<div class="note">Para que la caja muestre el efectivo real, captura cuánto hay hoy en <a href="#bancos">Bancos</a> (Caja: Saldo).</div>` : ''}
+      ${canEdit() ? `<div class="card"><form id="f" class="form mk-form">
+        <div class="wide"><label>¿Qué se pagó?</label><select name="clase" required>${d.clases.map((c) => `<option value="${c.clave}">${esc(c.etiqueta)}</option>`).join('')}</select></div>
+        <div><label>Monto</label><input name="monto" inputmode="decimal" required></div><div><label>Fecha</label><input type="date" name="fecha" value="${hoy()}" max="${hoy()}"></div>
+        <div class="wide"><label>Detalle</label><input name="concepto" placeholder="Garrafones, propina, refacción…"></div><div class="wide"><label>A quién</label><input name="contraparte"></div>
+        <div class="wide"><button class="btn primary">Guardar gasto</button></div><div class="err wide"></div><div class="okmsg wide"></div></form></div>` : ''}
+      <div class="card tbl"><h2>Últimos 30 días</h2>${d.movimientos.length ? `<table class="cards"><thead><tr><th>Fecha</th><th>Detalle</th><th class="n">Monto</th></tr></thead><tbody>${d.movimientos.map((m) => `<tr><td data-l="Fecha">${fmtC(m.fecha)}</td><td data-l="Detalle">${esc(m.concepto)}${m.contraparte ? ' · ' + esc(m.contraparte) : ''}</td><td class="n amt-out" data-l="Monto">${p$(m.monto)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Sin gastos en efectivo.</p>'}</div>`;
+    const f = document.getElementById('f');
+    if (f) f.onsubmit = async (e) => { e.preventDefault(); try { await api('efectivo', { method: 'POST', body: formData(f) }); R.efectivo(); } catch (er) { f.querySelector('.err').textContent = errMsg(er); } };
+  };
+
+  function reciboHtml(r) {
+    return `<div class="mk-doc"><div class="mk-doc-h"><img src="logo-azul.png" alt="Forzza" class="rep-logo"><div><b>Recibo de pago</b><div class="muted">Folio ${esc(r.folio)}</div></div></div>
+      <p>Recibimos de <b>${esc(r.cliente)}</b> la cantidad de <b>${p$(r.monto)}</b> en ${esc(r.forma)} el ${fmtF(r.fecha)}.</p>${r.nota ? `<p>Nota: ${esc(r.nota)}</p>` : ''}
+      <p class="muted">Recibió: ${esc(r.recibio || r.recibio_email || '')}. Pida siempre su recibo con folio: es su comprobante.</p>${r.cancelado_at ? `<p style="color:var(--bad)"><b>CANCELADO:</b> ${esc(r.motivo_cancelacion || '')}</p>` : ''}</div>`;
+  }
+  R.recibos = async function () {
+    S.rcDesde = S.rcDesde || addD(hoy(), -6); S.rcHasta = S.rcHasta || hoy();
+    const [rows, co] = await Promise.all([api('recibos'), api(`corte?desde=${S.rcDesde}&hasta=${S.rcHasta}`)]);
+    const lst = (arr, f) => arr.length ? '<ul class="mk-ul">' + arr.map(f).join('') + '</ul>' : '<p class="muted">Ninguno.</p>';
+    main().innerHTML = `<h1>Recibos y corte de caja</h1><p class="sub">Cada pago que entra a la oficina lleva recibo con folio. El corte compara los recibos contra los abonos que se registran en SICAR, y las transferencias contra el banco.</p>
+      ${canEdit() ? `<div class="card"><form id="f" class="form mk-form"><div class="wide"><label>Cliente</label><input name="cliente" list="mkcli" required autocomplete="off"><datalist id="mkcli">${activos('clientes').map((c) => `<option value="${esc(c.nombre)}">`).join('')}</datalist></div>
+        <div><label>Monto</label><input name="monto" inputmode="decimal" required></div><div><label>Forma</label><select name="forma"><option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option><option value="transferencia">Transferencia</option><option value="cheque">Cheque</option></select></div>
+        <div class="wide"><label>Nota (opcional)</label><input name="nota" placeholder="Notas que abona"></div><div class="wide"><button class="btn primary">Hacer recibo</button></div><div class="err wide"></div></form></div>` : ''}
+      <div class="card"><h2>Corte de caja</h2><div class="row noprint"><input type="date" id="rd" value="${co.desde}"><input type="date" id="rh" value="${co.hasta}"></div>
+        <p class="muted">SICAR al ${co.fecha_sicar ? fmtF(co.fecha_sicar) : '—'} · banco al ${co.banco_hasta ? fmtF(co.banco_hasta) : '—'}</p>
+        ${co.caja ? `<div class="grid three">${kpi('Coinciden', String(co.caja.coinciden.length))}${kpi('Recibo sin abono en SICAR', String(co.caja.recibo_sin_sicar.length), '', co.caja.recibo_sin_sicar.length ? 'bad' : '')}${kpi('Abono en efectivo sin recibo', String(co.caja.sicar_sin_recibo.length), '', co.caja.sicar_sin_recibo.length ? 'bad' : '')}</div>
+          <h3>Recibos sin abono en SICAR</h3>${lst(co.caja.recibo_sin_sicar, (r) => `<li>Folio ${r.folio} · ${esc(r.cliente)} · ${c$(r.monto)} · ${fmtC(r.fecha)}</li>`)}
+          <h3>Abonos en efectivo en SICAR sin recibo</h3>${lst(co.caja.sicar_sin_recibo, (a) => `<li>${esc(a.parte || '—')} · ${c$(a.total)} · ${fmtC(a.fecha)}</li>`)}` : '<p class="muted">Aún no hay recibos. El corte empieza el día del primer recibo.</p>'}
+        <h3>Transferencias en SICAR sin depósito en el banco (±3 días)</h3>${co.transferencias ? lst(co.transferencias.sin_deposito, (a) => `<li>${esc(a.parte || '—')} · ${c$(a.total)} · ${fmtC(a.fecha)}</li>`) : '<p class="muted">Sube los estados de cuenta para cruzar las transferencias.</p>'}
+        ${co.tarjeta.n ? `<p class="muted">${co.tarjeta.n} pagos con tarjeta por ${c$(co.tarjeta.total)}: la terminal deposita en lotes y descuenta comisión, por eso no se cruzan uno por uno.</p>` : ''}</div>
+      <div class="card tbl"><h2>Recibos (30 días)</h2>${rows.length ? `<table class="cards"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th class="n">Monto</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr><td data-l="Folio">${r.folio}${r.cancelado_at ? ' <span class="pill">cancelado</span>' : ''}</td><td data-l="Fecha">${fmtC(r.fecha)}</td>
+        <td data-l="Cliente">${esc(r.cliente)} · ${esc(r.forma)}</td><td class="n" data-l="Monto">${p$(r.monto)}</td><td data-l="" class="right"><button class="btn small" data-ver="${r.id}">Ver</button>${canAdmin() && !r.cancelado_at ? ` <button class="btn small danger" data-can="${r.id}">Cancelar</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Sin recibos.</p>'}</div>`;
+    const mostrar = (r) => { const m = modal(`${reciboHtml(r)}<div class="row noprint" style="margin-top:12px"><button class="btn primary" id="pr">Imprimir</button><button class="btn" data-close>Cerrar</button></div>`); m.classList.add('mk-print'); m.querySelector('#pr').onclick = () => print(); };
+    const f = document.getElementById('f');
+    if (f) f.onsubmit = async (e) => {
+      e.preventDefault(); const b = formData(f);
+      const cli = activos('clientes').find((c) => c.nombre.toLowerCase() === String(b.cliente).trim().toLowerCase());
+      if (!cli) { f.querySelector('.err').textContent = 'Elige un cliente de la lista (o agrégalo en Clientes).'; return; }
+      try { const r = await api('recibos', { method: 'POST', body: { cliente_id: cli.id, monto: b.monto, forma: b.forma, nota: b.nota } }); await R.recibos(); mostrar(r); } catch (er) { f.querySelector('.err').textContent = errMsg(er); }
+    };
+    document.getElementById('rd').onchange = (e) => { S.rcDesde = e.target.value; R.recibos(); };
+    document.getElementById('rh').onchange = (e) => { S.rcHasta = e.target.value; R.recibos(); };
+    main().onclick = async (e) => {
+      const v = e.target.closest('[data-ver]'); if (v) { mostrar(await api('recibos/' + v.dataset.ver)); return; }
+      const c = e.target.closest('[data-can]'); if (!c) return;
+      const motivo = prompt('Motivo de la cancelación (queda registrado):'); if (!motivo) return;
+      try { await api(`recibos/${c.dataset.can}/cancelar`, { method: 'POST', body: { motivo } }); R.recibos(); } catch (er) { alert(errMsg(er)); }
+    };
+  };
+
+  function estadoDoc(e) {
+    return `<div class="mk-doc"><div class="mk-doc-h"><img src="logo-azul.png" alt="Forzza" class="rep-logo"><div><b>Estado de cuenta</b>${e.folio ? `<div class="muted">Folio ${esc(e.folio)} · Código ${esc(e.codigo)}</div>` : '<div class="muted">Vista previa (sin emitir)</div>'}</div></div>
+      <p><b>${esc(e.cliente.nombre)}</b> · al ${fmtF(e.fecha)}</p>
+      <div class="grid three">${kpi('Saldo', c$(e.saldo))}${kpi('Vencido', c$(e.vencido), '', e.vencido ? 'bad' : '')}${kpi('Notas abiertas', String(e.notas.length))}</div>
+      <table class="cards"><thead><tr><th>Nota</th><th>Fecha</th><th>Vence</th><th class="n">Total</th><th class="n">Abonado</th><th class="n">Saldo</th></tr></thead><tbody>${e.notas.map((n) => `<tr><td data-l="Nota">${esc(n.folio || '—')}</td><td data-l="Fecha">${fmtC(n.fecha)}</td>
+        <td data-l="Vence">${fmtC(n.vencimiento)}${n.dias_vencida ? ` <span class="pill bad">${n.dias_vencida} días</span>` : ''}</td><td class="n" data-l="Total">${c$(n.total)}</td><td class="n" data-l="Abonado">${c$(n.abonado)}</td><td class="n" data-l="Saldo"><b>${c$(n.pendiente)}</b></td></tr>`).join('') || '<tr><td colspan="6">Sin saldo pendiente.</td></tr>'}</tbody></table>
+      ${e.abonos.length ? `<h3>Últimos abonos</h3><ul class="mk-ul">${e.abonos.map((a) => `<li>${fmtC(a.fecha)} · ${c$(a.monto)} · nota ${esc(a.folio || '—')}</li>`).join('')}</ul>` : ''}
+      <p class="muted">Generado por Forzza con los datos de SICAR${e.fecha_sicar ? ' al ' + fmtF(e.fecha_sicar) : ''}. ${e.folio ? 'Para confirmar que este estado de cuenta es auténtico, la empresa puede verificar el folio y el código.' : ''}</p></div>`;
+  }
+  R.estado = async function () {
+    const id = Number(S.arg); if (!id) { location.hash = '#clientes'; return; }
+    const e = await api(`clientes/${id}/estado`);
+    main().innerHTML = `<h1>Estado de cuenta</h1><p class="sub">Sale directo de los documentos de SICAR: nadie lo redacta a mano. Al emitirlo queda guardado con folio y código.</p>
+      <div class="card row noprint">${canEdit() ? '<button class="btn primary" id="emit">Emitir y compartir</button>' : ''}<a class="btn" href="#clientes">Volver a clientes</a></div>
+      <div class="card" id="doc">${estadoDoc(e)}</div>
+      ${e.emitidos.length ? `<div class="card noprint"><h2>Emitidos</h2><ul class="mk-ul">${e.emitidos.map((x) => `<li>${esc(x.folio)} · ${fmtF(x.fecha)} · ${p$(x.saldo)}</li>`).join('')}</ul></div>` : ''}`;
+    const b = document.getElementById('emit');
+    if (b) b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const x = await api(`clientes/${id}/estado`, { method: 'POST' });
+        document.getElementById('doc').innerHTML = estadoDoc(x);
+        const txt = `Estado de cuenta ${x.folio} de ${x.cliente.nombre} al ${fmtF(x.fecha)}: saldo ${c$(x.saldo)}${x.vencido ? `, vencido ${c$(x.vencido)}` : ''}. Código de verificación ${x.codigo}.`;
+        b.insertAdjacentHTML('afterend', ` <button class="btn" onclick="print()">Imprimir o guardar PDF</button>${x.cliente.telefono ? ` <a class="btn" target="_blank" rel="noopener" href="${waLink(x.cliente.telefono, txt)}">Enviar por WhatsApp</a>` : ''}`);
+        b.remove();
+      } catch (er) { b.disabled = false; alert(errMsg(er)); }
+    };
+  };
+
+  R.candado = async function () {
+    const d = await api('candado');
+    const co = d.corte;
+    main().innerHTML = `<h1>Candado de cobranza</h1><p class="sub">Para que nadie pueda cobrar de más ni quedarse con un abono, el programa revisa solo:</p>
+      <div class="card"><ol class="mk-ol"><li><b>El estado de cuenta lo genera Forzza</b> desde SICAR, con folio y código. Nadie lo redacta a mano.</li><li><b>Cada pago en la oficina lleva recibo con folio</b>; el cliente se queda con su copia.</li>
+        <li><b>Corte de caja</b>: los recibos contra los abonos en efectivo registrados en SICAR.</li><li><b>Cada transferencia registrada en SICAR</b> debe tener su depósito en el banco.</li>
+        <li><b>Avisos de cambios</b>: si una nota cambia de total, se cancela o se borra un abono después de registrado.</li><li><b>Confirmación directa</b>: el director puede mandar al cliente su estado de cuenta desde su propio teléfono.</li></ol>
+        <p class="muted">Recomendación: que quien recibe el efectivo no sea quien lo registra en SICAR.</p></div>
+      <div class="card"><h2>Cambios en SICAR entre respaldos</h2><p class="muted">${d.foto.notas ? `Base: ${d.foto.notas} notas.` : 'Aún no hay foto base: se toma sola con el próximo respaldo de SICAR.'}${canAdmin() ? ' <button class="btn small" id="foto">Tomar foto ahora</button>' : ''}</p>
+        ${d.eventos.length ? `<table class="cards"><thead><tr><th>Fecha</th><th>Qué pasó</th><th>Cliente · nota</th><th>Antes → después</th><th></th></tr></thead><tbody>${d.eventos.map((e) => `<tr${e.visto_at ? ' class="muted"' : ''}><td data-l="Fecha">${fmtC(String(e.created_at).slice(0, 10))}</td>
+          <td data-l="Qué pasó">${esc(e.etiqueta)}</td><td data-l="Cliente">${esc(e.cliente || '—')} · ${esc(e.folio || '—')}</td><td data-l="Antes → después">${e.antes != null && !isNaN(Number(e.antes)) ? p$(e.antes) : esc(e.antes || '—')} → ${e.despues != null && !isNaN(Number(e.despues)) ? p$(e.despues) : esc(e.despues || '—')}</td>
+          <td data-l="" class="right">${!e.visto_at && canAdmin() ? `<button class="btn small" data-visto="${e.id}">Revisado</button>` : e.visto_at ? 'revisado' : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Sin cambios detectados.</p>'}</div>
+      <div class="card"><h2>Corte de los últimos 7 días</h2>${co.caja ? `<p>Recibos sin abono en SICAR: <b>${co.caja.recibo_sin_sicar.length}</b> · abonos en efectivo sin recibo: <b>${co.caja.sicar_sin_recibo.length}</b>.</p>` : '<p class="muted">Aún no hay recibos.</p>'}
+        <p>Transferencias sin depósito: <b>${co.transferencias ? co.transferencias.sin_deposito.length : '—'}</b>. <a href="#recibos">Ver el detalle</a></p></div>
+      <div class="card"><h2>Verificar un estado de cuenta</h2><form id="v" class="form"><div><label>Folio</label><input name="folio" placeholder="EC-20261228-0001"></div><div><label>Código</label><input name="codigo"></div><div><button class="btn primary">Verificar</button></div><div class="wide" id="vr"></div></form></div>`;
+    const ft = document.getElementById('foto');
+    if (ft) ft.onclick = async () => { ft.disabled = true; try { const r = await api('candado/foto', { method: 'POST' }); alert(r.base ? 'Foto base tomada.' : `Foto tomada: ${r.eventos} cambios nuevos.`); R.candado(); } catch (er) { alert(errMsg(er)); } };
+    main().onclick = async (e) => { const b = e.target.closest('[data-visto]'); if (!b) return; try { await api(`candado/${b.dataset.visto}/visto`, { method: 'POST' }); R.candado(); } catch (er) { alert(errMsg(er)); } };
+    document.getElementById('v').onsubmit = async (e) => {
+      e.preventDefault(); const b = formData(e.target), out = document.getElementById('vr');
+      try { const r = await api(`estados/verificar?folio=${encodeURIComponent(b.folio)}&codigo=${encodeURIComponent(b.codigo)}`); out.innerHTML = `<div class="al info">Auténtico. Emitido el ${fmtF(r.fecha)} para <b>${esc(r.cliente)}</b> con saldo de <b>${p$(r.saldo)}</b>${r.emitio || r.emitio_email ? ' por ' + esc(r.emitio || r.emitio_email) : ''}.</div>`; }
+      catch (er) { out.innerHTML = '<div class="al alto">No coincide: ese folio y código no fueron emitidos por Forzza. Revísalo.</div>'; }
+    };
+  };
+
+  R.ajustes_marcador = async function () {
+    const c = await api('marcador/config'); const L = c.limites || {};
+    const dis = canAdmin() ? '' : 'disabled';
+    main().innerHTML = `<h1>Ajustes del marcador</h1><p class="sub">Decisiones del director. Lo que quede vacío no se inventa: el marcador dice que falta.</p>
+      <div class="card"><form id="f" class="form">
+        <div><label>Meta de ventas del mes</label><input name="meta_ventas_mes" inputmode="decimal" value="${esc(c.meta_ventas_mes || '')}" ${dis}></div>
+        <div><label>Días sin abonar para "cobranza complicada"</label><input name="dias_complicada" type="number" min="1" max="365" value="${esc(c.dias_complicada || '')}" ${dis}></div>
+        <div><label>¿A qué cuenta deposita la terminal de tarjeta?</label><select name="bolsa_tarjeta" ${dis}>${[['', 'Sin definir'], ['fiscal', 'Cuenta fiscal'], ['no_fiscal', 'Cuenta no fiscal']].map(([k, l]) => `<option value="${k}"${(c.bolsa_tarjeta || '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+        <div><label>Comisión de la terminal (%)</label><input name="comision_tarjeta_pct" inputmode="decimal" value="${esc(c.comision_tarjeta_pct == null ? '' : c.comision_tarjeta_pct)}" ${dis}></div>
+        ${['GO', 'GF', 'GNO', 'SOC'].map((t) => `<div><label>${TIPO_G[t]}: amarillo desde</label><input name="lim_${t}_amarillo" inputmode="decimal" value="${esc((L[t] || {}).amarillo || '')}" ${dis}></div>
+          <div><label>${TIPO_G[t]}: rojo arriba de</label><input name="lim_${t}_rojo" inputmode="decimal" value="${esc((L[t] || {}).rojo || '')}" ${dis}></div>`).join('')}
+        ${canAdmin() ? '<div class="wide"><button class="btn primary">Guardar</button></div>' : '<p class="muted wide">Solo el director cambia esto.</p>'}<div class="err wide"></div><div class="okmsg wide"></div></form></div>`;
+    const f = document.getElementById('f');
+    f.onsubmit = async (e) => { e.preventDefault(); f.querySelector('.err').textContent = ''; try { await api('marcador/config', { method: 'PUT', body: formData(f) }); f.querySelector('.okmsg').textContent = 'Guardado.'; } catch (er) { f.querySelector('.err').textContent = errMsg(er); } };
+  };
+  Object.assign(ERR, { clase_invalida: 'Elige qué es.', faltan_movimientos: 'Elige al menos un movimiento.', cliente_not_found: 'Elige un cliente.', falta_motivo: 'Escribe el motivo.',
+    fecha_muy_vieja: 'Esa fecha es muy vieja; pídele al director que la capture.', amarillo_mayor_que_rojo: 'El límite amarillo no puede ser mayor que el rojo.', dias_invalidos: 'Escribe días entre 1 y 365.', porcentaje_invalido: 'Escribe un porcentaje entre 0 y 20.', no_coincide: 'No coincide.' });
 
   boot();
 })();

@@ -35,6 +35,7 @@ const S = require('./sicar');
 const SI = require('./sicar-import');
 const SR = require('./sicar-respaldo-aplicar');
 const H = require('./hallazgos');
+const MK = require('./marcador');
 
 const router = express.Router();
 const BASE = '/forzza/app';
@@ -256,7 +257,7 @@ api.use(async (req, res, next) => {
   const t = readCookie(req, COOKIE);
   if (!t) return res.status(401).json({ error: 'not_signed_in' });
   let p; try { p = jwt.verify(t, SECRET, { audience: AUD }); } catch (_) { return res.status(401).json({ error: 'not_signed_in' }); }
-  const u = await one('SELECT id,tenant_id,email,name,phone,role,must_change,active,password_hash FROM fz_users WHERE id=:id', { id: p.uid });
+  const u = await one('SELECT id,tenant_id,email,name,phone,role,must_change,active,password_hash,areas FROM fz_users WHERE id=:id', { id: p.uid });
   if (!u || !u.active) return res.status(401).json({ error: 'not_signed_in' });
   const hashForFp = u.role === 'owner' ? await ownerCrmHash(u.email) : u.password_hash;
   if (!hashForFp || fp(hashForFp) !== p.fp) return res.status(401).json({ error: 'not_signed_in' });
@@ -307,16 +308,21 @@ const tel = (v) => { if (v === '' || v == null) return null; const w = waNumero(
 const CAT = {
   clientes: { table: 'fz_clientes', order: 'nombre',
     fields: { nombre: (v) => str(v, 200) || undefined, rfc: (v) => strOrNull(v, 20), telefono: tel, dias_credito: (v) => (v === '' || v == null ? null : dias(v) ?? undefined),
-      limite_credito: (v) => (v === '' || v == null ? null : moneyIn(v) ?? undefined), notas: (v) => strOrNull(v, 500), active: (v) => !!v },
+      limite_credito: (v) => (v === '' || v == null ? null : moneyIn(v) ?? undefined), notas: (v) => strOrNull(v, 500), active: (v) => !!v,
+      forma_pago: (v) => (v === '' || v == null ? null : ['efectivo', 'tarjeta', 'debito', 'fiscal'].includes(v) ? v : undefined),
+      complicada: (v) => (v === '' || v == null ? null : ['si', 'no'].includes(v) ? v : undefined) },
     required: ['nombre'] },
   proveedores: { table: 'fz_proveedores', order: 'nombre',
     fields: { nombre: (v) => str(v, 200) || undefined, rfc: (v) => strOrNull(v, 20), telefono: tel, dias_credito: (v) => (v === '' || v == null ? null : dias(v) ?? undefined),
-      notas: (v) => strOrNull(v, 500), active: (v) => !!v },
+      notas: (v) => strOrNull(v, 500), active: (v) => !!v,
+      limite_credito: (v) => (v === '' || v == null ? null : moneyIn(v) ?? undefined),
+      clase_pago: (v) => (v === '' || v == null ? null : ['fiscal', 'efectivo'].includes(v) ? v : undefined) },
     required: ['nombre'] },
   cuentas: { table: 'fz_cuentas', order: 'incluir DESC, nombre', admin: true,
     fields: { nombre: (v) => str(v, 120) || undefined, banco: (v) => strOrNull(v, 60), terminacion: (v) => (v === '' || v == null ? null : /^\d{4}$/.test(String(v).trim()) ? String(v).trim() : BAD),
       tipo: (v) => (['cheques', 'tarjeta', 'efectivo', 'inversion'].includes(v) ? v : undefined), uso: (v) => (['cobranza', 'operacion', 'personal', 'otro'].includes(v) ? v : undefined),
-      incluir: (v) => !!v, notas: (v) => strOrNull(v, 500), active: (v) => !!v },
+      incluir: (v) => !!v, notas: (v) => strOrNull(v, 500), active: (v) => !!v,
+      bolsa: (v) => (v === '' || v == null ? null : ['fiscal', 'no_fiscal', 'efectivo'].includes(v) ? v : undefined) },
     required: ['nombre'] }
 };
 function pick(spec, body, partial) {
@@ -911,6 +917,7 @@ function fijoRow(b, partial) {
   for (const k of ['desde', 'hasta']) if (!partial || k in b) { out[k] = b[k] ? date(b[k]) : null; if (b[k] && !out[k]) return { error: 'fecha_invalida' }; }
   if ('notas' in b) out.notas = strOrNull(b.notas, 500);
   if ('active' in b) out.active = !!b.active;
+  if ('bolsa' in b) out.bolsa = ['fiscal', 'no_fiscal', 'efectivo'].includes(b.bolsa) ? b.bolsa : null;
   if (out.desde && out.hasta && out.hasta < out.desde) return { error: 'hasta_antes_de_desde' };
   return { row: out };
 }
@@ -1334,6 +1341,8 @@ async function procesarRespaldo(req, importId, buf, meta) {
     await marca({ estado: 'listo', empresa: d.empresa, fecha_respaldo: d.fecha, version: d.version, conteo, totales: tot, filas: d.plan.docs.length,
       tablas: d.cuadra.length, terminado: new Date().toISOString() });
     audit(req, 'sicar_respaldo', `${meta.archivo || ''} ${d.fecha}: ${JSON.stringify(conteo)}`);
+    // Candado de cobranza: compara las notas y abonos contra el respaldo anterior y avisa lo que cambió.
+    try { await MR.revisarCambios(req.tenant); } catch (e) { console.error('[forzza] candado', e && e.message); }
   } catch (e) {
     console.error('[forzza] respaldo', e && e.message);
     await marca({ estado: 'error', error: 'error' }).catch(() => {});
@@ -1475,9 +1484,11 @@ api.get('/cargar/estado', async (req, res) => {
   res.json({ sicar, bancos, hoy: hoyMx() });
 });
 /* ── usuarios ────────────────────────────────────────────────────────── */
+// Áreas de trabajo (El Marcador): solo valores conocidos; el resto se descarta.
+const areasDe = (v) => '{' + [...new Set((Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter((x) => MK.AREAS[x]))].join(',') + '}';
 api.get('/usuarios', async (req, res) => {
   // Todos ven la lista (para elegir aprobador en Ajustes); solo admin la edita.
-  res.json(await sel('SELECT id,email,name,phone,role,must_change,active,last_login FROM fz_users WHERE tenant_id=:t ORDER BY role, email', { t: req.tenant }));
+  res.json(await sel('SELECT id,email,name,phone,role,must_change,active,last_login,areas FROM fz_users WHERE tenant_id=:t ORDER BY role, email', { t: req.tenant }));
 });
 api.post('/usuarios', adminOnly, async (req, res) => {
   const b = req.body || {};
@@ -1487,8 +1498,8 @@ api.post('/usuarios', adminOnly, async (req, res) => {
   if (b.role === 'director' && req.user.role !== 'owner') return res.status(403).json({ error: 'solo_dueno' });
   if (email === OWNER_EMAIL) return res.status(409).json({ error: 'reservado' });
   const pw = tempPassword();
-  const [r] = await exec(`INSERT INTO fz_users (tenant_id,email,name,phone,role,password_hash,must_change) VALUES (:t,:e,:n,:p,:r,:h,TRUE)
-    ON CONFLICT DO NOTHING RETURNING id,email,name,role`, { t: req.tenant, e: email, n: strOrNull(b.name, 160), p: strOrNull(b.phone, 40), r: b.role, h: await bcrypt.hash(pw, 12) });
+  const [r] = await exec(`INSERT INTO fz_users (tenant_id,email,name,phone,role,password_hash,must_change,areas) VALUES (:t,:e,:n,:p,:r,:h,TRUE,CAST(:ar AS text[]))
+    ON CONFLICT DO NOTHING RETURNING id,email,name,role,areas`, { t: req.tenant, e: email, n: strOrNull(b.name, 160), p: strOrNull(b.phone, 40), r: b.role, h: await bcrypt.hash(pw, 12), ar: areasDe(b.areas) });
   if (!r.length) return res.status(409).json({ error: 'ya_existe' });
   audit(req, 'usuario_created', email);
   res.status(201).json({ ...r[0], password_temporal: pw });
@@ -1507,6 +1518,7 @@ api.patch('/usuarios/:id', adminOnly, async (req, res) => {
   const role = ROLES.includes(b.role) && (b.role !== 'director' || req.user.role === 'owner') ? b.role : u.role;
   const active = b.active === undefined ? u.active : !!b.active;
   await exec('UPDATE fz_users SET role=:r, active=:a WHERE id=:id AND tenant_id=:t', { r: role, a: active, id, t: req.tenant });
+  if (b.areas !== undefined) await exec('UPDATE fz_users SET areas=CAST(:ar AS text[]) WHERE id=:id AND tenant_id=:t', { ar: areasDe(b.areas), id, t: req.tenant });
   // Quien deja de poder aprobar deja de ser el aprobador.
   if (!active || role === 'contador') await exec('UPDATE fz_config SET aprobador_user_id=NULL WHERE tenant_id=:t AND aprobador_user_id=:id', { t: req.tenant, id });
   audit(req, 'usuario_updated', u.email);
@@ -1822,6 +1834,9 @@ api.delete('/reportes/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+/* ── El Marcador, bandeja del banco, gasto en efectivo, recibos, estados de cuenta y candado (src/marcador-rutas.js) ── */
+const MR = require('./marcador-rutas')(api, { sel, one, exec, db, E, hoyMx, date, intId, str, strOrNull, moneyIn, audit, canAdmin, adminOnly, own, config, cargarEstado, SECRET });
+
 router.use((err, req, res, next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'archivo_muy_grande' });
   console.error('[forzza]', err && err.message);
@@ -1837,4 +1852,5 @@ module.exports._waNumero = waNumero;
 module.exports._excelDate = excelDate;
 module.exports._pdfRows = null;
 module.exports._clasificarArchivo = (...a) => clasificarArchivo(...a);
+module.exports._marcador = () => MR;
 module.exports._daliaDeps = daliaDeps; // la SIT puede inyectar aquí un lector de PDF

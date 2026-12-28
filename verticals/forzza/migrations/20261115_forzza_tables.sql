@@ -385,3 +385,95 @@ ALTER TABLE fz_proveedores ADD COLUMN IF NOT EXISTS sicar_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_clientes_sicar ON fz_clientes (tenant_id, sicar_id) WHERE sicar_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_proveedores_sicar ON fz_proveedores (tenant_id, sicar_id) WHERE sicar_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_fz_sicar_docs_import ON fz_sicar_docs (tenant_id, import_id);
+
+-- ── El Marcador (28-dic-2026): áreas, bolsas de dinero, clasificación del banco, candado de cobranza ──
+-- Todo es aditivo: ninguna columna existente cambia de significado.
+ALTER TABLE fz_users ADD COLUMN IF NOT EXISTS areas TEXT[] NOT NULL DEFAULT '{}';
+-- Bolsa del dinero de cada cuenta: fiscal | no_fiscal | efectivo. NULL = sin definir (no se adivina).
+ALTER TABLE fz_cuentas ADD COLUMN IF NOT EXISTS bolsa TEXT;
+ALTER TABLE fz_proveedores ADD COLUMN IF NOT EXISTS limite_credito NUMERIC(14,2);
+-- Cómo se le paga: fiscal (con factura) | efectivo (sin factura). NULL = sin definir.
+ALTER TABLE fz_proveedores ADD COLUMN IF NOT EXISTS clase_pago TEXT;
+-- Forma de pago del cliente capturada por cobranza (tarjeta|efectivo|debito|fiscal). NULL = se aprende de SICAR.
+ALTER TABLE fz_clientes ADD COLUMN IF NOT EXISTS forma_pago TEXT;
+-- Cobranza complicada marcada a mano (si|no). NULL = regla automática.
+ALTER TABLE fz_clientes ADD COLUMN IF NOT EXISTS complicada TEXT;
+ALTER TABLE fz_fijos ADD COLUMN IF NOT EXISTS bolsa TEXT;
+-- Ajustes del marcador: meta de ventas, límites del semáforo, días para "complicada", bolsa de la terminal, comisión.
+ALTER TABLE fz_config ADD COLUMN IF NOT EXISTS marcador JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- Clasificación de un movimiento del banco: concepto de gasto (ver marcador.js CLASES) y quién lo clasificó.
+ALTER TABLE fz_movimientos ADD COLUMN IF NOT EXISTS concepto_gasto TEXT;
+ALTER TABLE fz_movimientos ADD COLUMN IF NOT EXISTS clasificado_por INTEGER;
+
+-- Reglas aprendidas: "lo que diga esta contraparte es X". Se aplican solo a lo que sigue sin categoría.
+CREATE TABLE IF NOT EXISTS fz_reglas (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL REFERENCES fz_tenants(id),
+  clave TEXT NOT NULL,
+  clase TEXT NOT NULL,
+  ejemplo TEXT,
+  created_by INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_reglas_clave ON fz_reglas (tenant_id, clave);
+
+-- Recibos de pago (candado de cobranza): folio consecutivo por empresa, nunca se borran (se cancelan con motivo).
+CREATE TABLE IF NOT EXISTS fz_recibos (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL REFERENCES fz_tenants(id),
+  folio INTEGER NOT NULL,
+  cliente_id INTEGER NOT NULL REFERENCES fz_clientes(id),
+  fecha DATE NOT NULL,
+  monto NUMERIC(14,2) NOT NULL CHECK (monto > 0),
+  forma TEXT NOT NULL DEFAULT 'efectivo' CHECK (forma IN ('efectivo','tarjeta','transferencia','cheque')),
+  nota TEXT,
+  recibio_user_id INTEGER,
+  cancelado_at TIMESTAMPTZ,
+  cancelado_por INTEGER,
+  motivo_cancelacion TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_recibos_folio ON fz_recibos (tenant_id, folio);
+CREATE INDEX IF NOT EXISTS ix_fz_recibos_fecha ON fz_recibos (tenant_id, fecha);
+
+-- Estados de cuenta emitidos por Forzza (salen de SICAR, no se redactan a mano). El código permite verificarlos.
+CREATE TABLE IF NOT EXISTS fz_estados_emitidos (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL REFERENCES fz_tenants(id),
+  folio TEXT NOT NULL,
+  cliente_id INTEGER NOT NULL REFERENCES fz_clientes(id),
+  fecha DATE NOT NULL,
+  saldo NUMERIC(14,2) NOT NULL,
+  codigo TEXT NOT NULL,
+  detalle JSONB NOT NULL,
+  emitido_por INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fz_estados_folio ON fz_estados_emitidos (tenant_id, folio);
+CREATE INDEX IF NOT EXISTS ix_fz_estados_cliente ON fz_estados_emitidos (tenant_id, cliente_id);
+
+-- Foto de cada nota de SICAR al cargar un respaldo, para avisar si después cambia, se cancela o pierde un abono.
+CREATE TABLE IF NOT EXISTS fz_candado_foto (
+  tenant_id INTEGER NOT NULL REFERENCES fz_tenants(id),
+  cxc_id INTEGER NOT NULL,
+  total NUMERIC(14,2) NOT NULL,
+  estado TEXT NOT NULL,
+  abonos JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, cxc_id)
+);
+CREATE TABLE IF NOT EXISTS fz_candado_eventos (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL REFERENCES fz_tenants(id),
+  tipo TEXT NOT NULL,
+  cxc_id INTEGER,
+  cliente TEXT,
+  folio TEXT,
+  antes TEXT,
+  despues TEXT,
+  monto NUMERIC(14,2),
+  visto_at TIMESTAMPTZ,
+  visto_por INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_fz_candado_eventos ON fz_candado_eventos (tenant_id, id);

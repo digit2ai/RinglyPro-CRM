@@ -1066,6 +1066,174 @@ const hoyMx = () => new Date(Date.now() - 6 * 3600 * 1000).toISOString().slice(0
       ok('con respaldo, los reportes sueltos de SICAR se rechazan (no contar dos veces)', (await req('POST', '/sicar/importar', { cookie: dirC.cookie, raw: multipart({ aplicar: '1' }, { name: 'pp.csv', data: ['Reporte de Créditos a Clientes', 'Tipo:,No,Estado:,Por Pagar', 'No. Cli,Nombre,Teléfono,Celular,Saldo', '99,CLIENTE UNO,,,"$ 1,000.50"', ',Total :,,,"$ 1,000.50"'].join('\n') }) })).json.error === 'usa_respaldo');
     }
 
+    console.log('\nEl Marcador (marcador.js, reglas puras)');
+    {
+      const MK = require('./src/marcador');
+      const s0 = MK.semaforo({ GO: 50000 }, {});
+      ok('semáforo sin límite capturado = sin color (no verde por omisión)', s0.GO.estado === null && s0.GO.monto === 50000);
+      const s1 = MK.semaforo({ GO: 35000000, GF: 7100000, GNO: 100 }, { GO: { amarillo: 330000, rojo: 380000 }, GF: { amarillo: 65000, rojo: 70000 }, GNO: { amarillo: 1000, rojo: 2000 } });
+      ok('semáforo amarillo, rojo y verde según los límites', s1.GO.estado === 'amarillo' && s1.GF.estado === 'rojo' && s1.GNO.estado === 'verde');
+      const hoyT = '2031-03-12';
+      const ag = MK.antiguedad([{ pendiente: 100, vencimiento: '2031-03-15' }, { pendiente: 200, vencimiento: '2031-04-30' }, { pendiente: 300, vencimiento: '2031-03-01' }, { pendiente: 400, vencimiento: '2030-11-01' }, { pendiente: 0, vencimiento: '2030-01-01' }], hoyT);
+      ok('antigüedad: rangos del Excel de cobranza y lo pagado no cuenta', ag.rangos.vence_7.monto === 100 && ag.rangos.por_vencer.monto === 200 && ag.rangos.d1_15.monto === 300 && ag.rangos.d90_mas.monto === 400 && ag.total === 1000 && ag.vencido === 700);
+      const cl = [{ id: 1, nombre: 'Moroso' }, { id: 2, nombre: 'Prometio' }, { id: 3, nombre: 'Al corriente' }, { id: 4, nombre: 'Marcado no', complicada: 'no' }, { id: 5, nombre: 'Marcado si', complicada: 'si' }];
+      const cxcT = [{ cliente_id: 1, pendiente: 1000, vencimiento: '2031-01-01' }, { cliente_id: 2, pendiente: 1000, vencimiento: '2031-01-01', compromiso_fecha: '2031-03-20' },
+        { cliente_id: 3, pendiente: 500, vencimiento: '2031-04-01' }, { cliente_id: 4, pendiente: 900, vencimiento: '2030-01-01' }, { cliente_id: 5, pendiente: 50, vencimiento: '2031-05-01' }];
+      const comp = MK.complicados(cl, cxcT, new Map([[1, '2030-12-01'], [4, '2030-01-01']]), hoyT, 45).map((c) => c.cliente);
+      ok('cobranza complicada: vencido, sin abonar en N días y sin promesa', comp.includes('Moroso') && !comp.includes('Prometio') && !comp.includes('Al corriente'));
+      ok('cobranza complicada: la marca manual manda sobre la regla', !comp.includes('Marcado no') && comp.includes('Marcado si'));
+      ok('forma de pago capturada manda sobre la aprendida', MK.formaHabitual({ forma_pago: 'efectivo' }, [{ doc: 'TR', total: 9e9, n: 9 }], 1).forma === 'efectivo');
+      ok('con menos de 2 abonos no se adivina la forma', MK.formaHabitual({}, [{ doc: 'EF', total: 100, n: 1 }], 0).forma === null);
+      ok('transferencia de cliente que factura = cuenta fiscal; si no factura = no fiscal', MK.formaHabitual({}, [{ doc: 'TR', total: 100, n: 3 }], 0.8).forma === 'fiscal' && MK.formaHabitual({}, [{ doc: 'TR', total: 100, n: 3 }], 0.1).forma === 'debito');
+      ok('transferencia sin saber si factura = sin forma', MK.formaHabitual({}, [{ doc: 'TR', total: 100, n: 3 }], null).forma === null);
+      ok('tarjeta sin bolsa de la terminal definida = sin bolsa', MK.bolsaDeForma('tarjeta', null) === null && MK.bolsaDeForma('tarjeta', 'fiscal') === 'fiscal');
+      const rec = MK.recomendar({ saldos: { fiscal: 20000000, no_fiscal: 5000000, efectivo: 10000000 },
+        cobros: [{ bolsa: 'efectivo', monto: 5000000, cliente: 'C1' }, { bolsa: null, monto: 777, cliente: 'Sin forma' }],
+        pagos: [{ bolsa: 'fiscal', monto: 30000000, quien: 'P1' }, { bolsa: 'efectivo', monto: 5000000, quien: 'P2' }, { bolsa: null, monto: 888, quien: 'P3' }] });
+      const fis = rec.bolsas.find((b) => b.bolsa === 'fiscal');
+      ok('bolsas: saldo + entra - sale por bolsa', fis.queda === -10000000 && rec.bolsas.find((b) => b.bolsa === 'efectivo').queda === 10000000);
+      const mov = rec.consejos.filter((c) => c.de);
+      ok('a la fiscal le faltan $100,000: deposita del efectivo primero', mov.length === 1 && mov[0].de === 'efectivo' && mov[0].a === 'fiscal' && mov[0].monto === 10000000);
+      ok('lo que no tiene bolsa se reporta y no se suma', rec.consejos.some((c) => /\$7\.77/.test(c.texto)) && rec.consejos.some((c) => /\$8\.88/.test(c.texto)));
+      ok('mover dinero entre bolsas pide validarlo con el contador', rec.consejos.some((c) => /contador/.test(c.texto)));
+      const rec2 = MK.recomendar({ saldos: { fiscal: 0, no_fiscal: 0, efectivo: 0 }, cobros: [{ bolsa: 'fiscal', monto: 100, cliente: 'Grande' }], pagos: [{ bolsa: 'fiscal', monto: 500, quien: 'P' }] });
+      ok('si ni moviendo alcanza, dice cuánto falta y qué cobrar primero', rec2.consejos.some((c) => /Aun moviendo dinero faltan \$4\.00/.test(c.texto) && /Grande/.test(c.texto)));
+      const ord = MK.ordenPagos([{ quien: 'futuro', fecha: '2031-03-20', vencido: false }, { quien: 'limite', fecha: '2031-03-25', vencido: false, sobre_limite: true }, { quien: 'vencido', fecha: '2031-03-01', vencido: true }]).map((p) => p.quien);
+      ok('orden de pago: vencidos, luego pasados de límite, luego por fecha', ord.join(',') === 'vencido,limite,futuro');
+      ok('primera foto del candado no genera eventos (solo base)', MK.compararFotos(new Map(), new Map([[1, { total: 10 }]])).length === 0);
+      const evs = MK.compararFotos(new Map([[1, { total: 1000, estado: 'abierta', abonos: { a1: 500, a2: 100 } }], [2, { total: 50, estado: 'abierta', abonos: {} }], [3, { total: 9, estado: 'abierta', abonos: {} }]]),
+        new Map([[1, { total: 1200, estado: 'abierta', abonos: { a1: 400 } }], [2, { total: 50, estado: 'cancelada', abonos: {} }]]));
+      const tiposEv = evs.map((e) => e.tipo).sort().join(',');
+      ok('candado: total cambiado, abono quitado, abono cambiado, nota cancelada y nota borrada', tiposEv === 'abono_cambio,abono_quitado,nota_borrada,nota_cancelada,total_cambio');
+      const cc = MK.cruceCaja([{ folio: 1, cliente: 'José Pérez', monto: 50000, fecha: hoyT }, { folio: 2, cliente: 'Otro', monto: 20000, fecha: hoyT }],
+        [{ parte: 'JOSE PEREZ', total: 50000, fecha: '2031-03-13' }, { parte: 'Sin Recibo', total: 30000, fecha: hoyT }]);
+      ok('corte de caja: empareja por cliente y monto (acentos y mayúsculas no importan)', cc.coinciden.length === 1 && cc.coinciden[0].recibo.folio === 1);
+      ok('corte de caja: recibo sin abono en SICAR y abono en SICAR sin recibo', cc.recibo_sin_sicar.length === 1 && cc.recibo_sin_sicar[0].folio === 2 && cc.sicar_sin_recibo.length === 1 && cc.sicar_sin_recibo[0].parte === 'Sin Recibo');
+      const ct = MK.cruceTransferencias([{ total: 75000, fecha: hoyT }, { total: 99900, fecha: hoyT }, { total: 12300, fecha: hoyT }], [{ monto: 75000, fecha: '2031-03-10' }, { monto: 12300, fecha: '2031-03-02' }]);
+      ok('transferencias: depósito del mismo monto dentro de 3 días; fuera de eso, sin depósito', ct.coinciden.length === 1 && ct.sin_deposito.length === 2);
+      ok('clave de regla: la contraparte sin acentos ni signos', MK.claveRegla({ contraparte: 'Ferretería Alanís, S.A.' }) === MK.claveRegla({ contraparte: 'FERRETERIA ALANIS SA' }));
+      ok('clave de regla sin contraparte: el concepto sin folios', MK.claveRegla({ concepto: 'PAGO CFE 123456' }) === MK.claveRegla({ concepto: 'PAGO CFE 998877' }));
+      ok('tipo de gasto: pago a proveedor no es gasto; sueldos es operativo; "otro" viejo queda sin tipo', MK.tipoGasto({ categoria: 'proveedor' }) === null && MK.tipoGasto({ categoria: 'nomina', concepto_gasto: 'sueldos' }) === 'GO' && MK.tipoGasto({ categoria: 'otro' }) === 'OTRO');
+      const srcMk = fs.readFileSync(path.join(__dirname, 'src/marcador.js'), 'utf8');
+      ok('marcador.js es puro: sin base, red ni modelo', !/require\((?!'\.\/engine')/.test(srcMk) && !/fetch\(|anthropic/i.test(srcMk));
+      const srcMr = fs.readFileSync(path.join(__dirname, 'src/marcador-rutas.js'), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+      ok('los recibos nunca se borran (no hay DELETE de recibos)', !/DELETE FROM fz_recibos/i.test(srcMr) && !/api\.delete\('\/recibos/.test(srcMr));
+      ok('no hay transporte de mensajes en el marcador', !/sendgrid|nodemailer|twilio|smtp/i.test(srcMr));
+      ok('el marcador no escribe en documentos ni historial de SICAR', !/(INSERT INTO|UPDATE|DELETE FROM) (fz_cxc|fz_cxp|fz_sicar_docs|fz_cxc_abonos|fz_cxp_pagos)\b/i.test(srcMr));
+    }
+
+    console.log('\nEl Marcador (rutas, con datos inventados en 2031)');
+    {
+      const F = '2031-03-12', ins = (s, r) => db.query(s, { replacements: r });
+      const doc = (t, tipo, doc, total, parte, extra) => ins(`INSERT INTO fz_sicar_docs (tenant_id,tipo,doc,folio,fecha,parte,est,total,clave,utilidad) VALUES (:t,:ti,:d,:f,:fe,:p,'V',:to,:k,:u)`,
+        { t, ti: tipo, d: doc, f: 'X' + Math.random().toString(36).slice(2, 8), fe: (extra && extra.fecha) || F, p: parte || null, to: total, k: 'sit-mk:' + Math.random().toString(36).slice(2), u: (extra && extra.utilidad) || null });
+      await doc(A, 'venta', 'NOT', 1000); await doc(A, 'venta', 'DEV', 100); await doc(A, 'utilidad', 'NOT', 1000, null, { utilidad: 300 });
+      await doc(A, 'compra', 'COM', 400); await doc(A, 'compra', 'GAS', 77);
+      await doc(A, 'abono_cliente', 'EF', 500, 'Cliente Caja'); await doc(A, 'abono_cliente', 'EF', 300, 'Sin Recibo SA'); await doc(A, 'abono_cliente', 'TR', 750, 'Cliente Banco'); await doc(A, 'abono_cliente', 'TR', 999, 'Cliente Banco');
+      await doc(B, 'venta', 'NOT', 5555);
+      let mk = await req('GET', `/marcador?fecha=${F}`, { cookie: dirA.cookie });
+      ok('marcador responde y el contador también lo ve', mk.status === 200 && (await req('GET', `/marcador?fecha=${F}`, { cookie: conA.cookie })).status === 200);
+      ok('ventas del día desde SICAR (devoluciones restan)', mk.json.ventas.hoy === 90000 && mk.json.utilidad.hoy === 30000);
+      ok('adquisiciones desde SICAR sin los gastos GAS (se reportan aparte)', mk.json.adquisiciones.hoy === 40000 && mk.json.gas_sicar.hoy === 7700);
+      ok('cobranza del día por forma de pago', mk.json.cobranza.hoy === 254900 && mk.json.cobranza.por_forma.efectivo === 80000 && mk.json.cobranza.por_forma.transferencia === 174900);
+      ok('la otra empresa no ve estas ventas', (await req('GET', `/marcador?fecha=${F}`, { cookie: dirB.cookie })).json.ventas.hoy === 555500);
+      ok('sin meta capturada: sin avance y lo pide', mk.json.meta_mes === null && mk.json.avance_meta === null && mk.json.alertas.some((a) => /meta mensual/.test(a.texto)));
+      ok('capturista no cambia los ajustes del marcador (404)', (await req('PUT', '/marcador/config', { cookie: capA.cookie, body: { meta_ventas_mes: 1 } })).status === 404);
+      ok('amarillo mayor que rojo se rechaza', (await req('PUT', '/marcador/config', { cookie: dirA.cookie, body: { lim_GO_amarillo: 500, lim_GO_rojo: 100 } })).json.error === 'amarillo_mayor_que_rojo');
+      ok('guardar meta y límites', (await req('PUT', '/marcador/config', { cookie: dirA.cookie, body: { meta_ventas_mes: '2000', lim_GO_amarillo: '100', lim_GO_rojo: '150', dias_complicada: 30, bolsa_tarjeta: 'fiscal' } })).status === 200);
+      // Movimientos del banco en 2031.
+      const mv = async (monto, contraparte, categoria, origen) => (await ins(`INSERT INTO fz_movimientos (tenant_id,cuenta_id,fecha,concepto,contraparte,monto,categoria,origen) VALUES (:t,:c,:f,:co,:cp,:m,:ca,:o) RETURNING id`,
+        { t: A, c: cuA.id, f: F, co: 'SPEI ' + (contraparte || 'x'), cp: contraparte, m: monto, ca: categoria || 'sin_categoria', o: origen || 'importado' }))[0][0].id;
+      const g1 = await mv(-120, 'Ferretería Alanís, S.A.'), g2 = await mv(-60, 'FERRETERIA ALANIS SA'), p1 = await mv(-1000, 'PROMEXMA', 'proveedor'), dep = await mv(750, 'CLIENTE BANCO', 'cliente');
+      mk = await req('GET', `/marcador?fecha=${F}`, { cookie: dirA.cookie });
+      ok('lo que no está clasificado no cuenta como gasto y se avisa', (mk.json.gastos.hoy.total || 0) === 0 && mk.json.sin_clasificar.n >= 2 && mk.json.alertas.some((a) => /sin clasificar/.test(a.texto)));
+      ok('pago a proveedor cuenta como pago hecho, no como gasto', mk.json.pagos.hechos.hoy === 100000);
+      ok('meta guardada: avance del mes', mk.json.meta_mes === 200000 && mk.json.avance_meta === 45);
+      ok('B no clasifica movimientos de A', (await req('POST', '/clasificar', { cookie: dirB.cookie, body: { ids: [g1], clase: 'herramientas' } })).status === 404);
+      ok('clase inventada se rechaza', (await req('POST', '/clasificar', { cookie: capA.cookie, body: { ids: [g1], clase: 'cualquiera' } })).status === 400);
+      ok('el contador no clasifica (solo lectura)', (await req('POST', '/clasificar', { cookie: conA.cookie, body: { ids: [g1], clase: 'herramientas' } })).status === 403);
+      const cla = await req('POST', '/clasificar', { cookie: capA.cookie, body: { ids: [g1], clase: 'herramientas', recordar: true } });
+      ok('clasificar con "recordar" aplica la regla a la misma contraparte', cla.status === 200 && cla.json.clasificados === 1 && cla.json.aplicados_por_regla >= 1
+        && (await q('SELECT categoria, concepto_gasto FROM fz_movimientos WHERE id=:i', { i: g2 }))[0].concepto_gasto === 'herramientas');
+      const g3 = await mv(-30, 'ferreteria   alanis sa');
+      await req('GET', '/clasificar', { cookie: capA.cookie });
+      ok('un movimiento nuevo de esa contraparte se clasifica solo al abrir la bandeja', (await q('SELECT concepto_gasto FROM fz_movimientos WHERE id=:i', { i: g3 }))[0].concepto_gasto === 'herramientas');
+      const g4 = await mv(500, 'FERRETERIA ALANIS SA');
+      await req('GET', '/clasificar', { cookie: capA.cookie });
+      ok('una regla aprendida de un cargo no clasifica un depósito de la misma contraparte', (await q('SELECT categoria FROM fz_movimientos WHERE id=:i', { i: g4 }))[0].categoria === 'sin_categoria');
+      mk = await req('GET', `/marcador?fecha=${F}`, { cookie: dirA.cookie });
+      ok('gasto operativo del día = lo clasificado', mk.json.gastos.hoy.tipos.GO === 21000 && mk.json.gastos.hoy.total === 21000);
+      ok('semáforo del mes con los límites del director', mk.json.semaforo.GO.estado === 'rojo' && mk.json.alertas.some((a) => /en rojo/.test(a.texto)));
+      ok('la regla de A no existe en B', (await req('GET', '/clasificar', { cookie: dirB.cookie })).json.reglas.length === 0);
+      // Gasto en efectivo.
+      ok('gasto en efectivo: clase "cobro de cliente" no se acepta', (await req('POST', '/efectivo', { cookie: capA.cookie, body: { clase: 'cliente', monto: 10 } })).status === 400);
+      ok('gasto en efectivo con fecha futura se rechaza', (await req('POST', '/efectivo', { cookie: capA.cookie, body: { clase: 'oficina', monto: 10, fecha: E.addDays(hoyMx(), 2) } })).status === 400);
+      const ge = await req('POST', '/efectivo', { cookie: capA.cookie, body: { clase: 'oficina', monto: '85.50', concepto: 'Garrafones' } });
+      const caja = (await q("SELECT incluir, bolsa, tipo FROM fz_cuentas WHERE tenant_id=:t AND tipo='efectivo'", { t: A }))[0];
+      ok('el primer gasto en efectivo crea la caja (bolsa efectivo, fuera del efectivo en bancos)', ge.status === 201 && caja && caja.incluir === false && caja.bolsa === 'efectivo');
+      ok('el gasto en efectivo queda clasificado', (await req('GET', '/efectivo', { cookie: capA.cookie })).json.movimientos.some((m) => m.concepto_gasto === 'oficina' && Number(m.monto) === -85.5));
+      // Recibos.
+      const kc = (await req('POST', '/clientes', { cookie: capA.cookie, body: { nombre: 'Cliente Caja' } })).json;
+      const r1 = await req('POST', '/recibos', { cookie: capA.cookie, body: { cliente_id: kc.id, monto: 500, forma: 'efectivo' } });
+      const r2 = await req('POST', '/recibos', { cookie: capA.cookie, body: { cliente_id: kc.id, monto: 1 } });
+      ok('recibos con folio consecutivo', r1.status === 201 && r2.json.folio === r1.json.folio + 1);
+      const kb = (await req('POST', '/clientes', { cookie: dirB.cookie, body: { nombre: 'Cliente B' } })).json;
+      ok('cada empresa lleva su propio folio', (await req('POST', '/recibos', { cookie: dirB.cookie, body: { cliente_id: kb.id, monto: 5 } })).json.folio === 1);
+      ok('recibo a un cliente de otra empresa = 404', (await req('POST', '/recibos', { cookie: dirB.cookie, body: { cliente_id: kc.id, monto: 5 } })).status === 404);
+      ok('el contador no hace recibos', (await req('POST', '/recibos', { cookie: conA.cookie, body: { cliente_id: kc.id, monto: 5 } })).status === 403);
+      ok('capturista no cancela recibos (404)', (await req('POST', `/recibos/${r2.json.id}/cancelar`, { cookie: capA.cookie, body: { motivo: 'x' } })).status === 404);
+      ok('cancelar sin motivo se rechaza', (await req('POST', `/recibos/${r2.json.id}/cancelar`, { cookie: dirA.cookie, body: {} })).json.error === 'falta_motivo');
+      ok('cancelar con motivo; dos veces no', (await req('POST', `/recibos/${r2.json.id}/cancelar`, { cookie: dirA.cookie, body: { motivo: 'Captura duplicada' } })).status === 200
+        && (await req('POST', `/recibos/${r2.json.id}/cancelar`, { cookie: dirA.cookie, body: { motivo: 'otra' } })).status === 404);
+      ok('un recibo no se borra', (await req('DELETE', `/recibos/${r1.json.id}`, { cookie: dirA.cookie })).status === 404 && (await q('SELECT COUNT(*)::int AS n FROM fz_recibos WHERE tenant_id=:t', { t: A }))[0].n === 2);
+      // Corte de caja en 2031 (recibos insertados directo porque la app no acepta fechas futuras).
+      await ins("INSERT INTO fz_recibos (tenant_id,folio,cliente_id,fecha,monto,forma) VALUES (:t,900,:c,:f,500,'efectivo'),(:t,901,:c,:f,200,'efectivo')", { t: A, c: kc.id, f: F });
+      const co = (await req('GET', '/corte?desde=2031-03-10&hasta=2031-03-12', { cookie: dirA.cookie })).json;
+      ok('corte: el recibo y el abono en efectivo de SICAR coinciden', co.caja.coinciden.length === 1 && co.caja.coinciden[0].recibo.folio === 900);
+      ok('corte: recibo sin abono en SICAR y abono en efectivo sin recibo', co.caja.recibo_sin_sicar.some((r) => r.folio === 901) && co.caja.sicar_sin_recibo.some((a) => a.parte === 'Sin Recibo SA'));
+      ok('corte: abono por transferencia con depósito en el banco, y uno sin depósito', co.transferencias.coinciden.some((x) => x.deposito.id === dep) && co.transferencias.sin_deposito.some((a) => a.total === 99900));
+      // Estado de cuenta.
+      const x = (await req('POST', '/cxc', { cookie: capA.cookie, body: { cliente: 'Cliente Caja', folio: 'SIT-EC-1', fecha: hoyMx(), total: '5000' } })).json;
+      const est = await req('GET', `/clientes/${kc.id}/estado`, { cookie: capA.cookie });
+      ok('estado de cuenta sale de los documentos', est.status === 200 && est.json.saldo === 500000 && est.json.notas.some((n) => n.folio === 'SIT-EC-1'));
+      ok('B no ve el estado de cuenta de A', (await req('GET', `/clientes/${kc.id}/estado`, { cookie: dirB.cookie })).status === 404);
+      const em = await req('POST', `/clientes/${kc.id}/estado`, { cookie: capA.cookie });
+      ok('emitir: folio y código', em.status === 201 && /^EC-\d{8}-\d{4}$/.test(em.json.folio) && /^[0-9A-F]{10}$/.test(em.json.codigo));
+      const ver = await req('GET', `/estados/verificar?folio=${em.json.folio}&codigo=${em.json.codigo}`, { cookie: dirA.cookie });
+      ok('verificar con folio y código devuelve lo emitido', ver.status === 200 && Number(ver.json.saldo) === 5000 && !('codigo' in ver.json));
+      ok('código equivocado = no coincide', (await req('GET', `/estados/verificar?folio=${em.json.folio}&codigo=AAAAAAAAAA`, { cookie: dirA.cookie })).status === 404);
+      ok('otra empresa no verifica el folio de A', (await req('GET', `/estados/verificar?folio=${em.json.folio}&codigo=${em.json.codigo}`, { cookie: dirB.cookie })).status === 404);
+      // Candado: cambios entre respaldos.
+      const [[cs]] = await ins("INSERT INTO fz_cxc (tenant_id,cliente_id,folio,fecha,vencimiento,total,estado,origen,sicar_ref) VALUES (:t,:c,'NOT 77',:f,:f,1000,'abierta','sicar','ccl:sitmk') RETURNING id", { t: A, c: kc.id, f: hoyMx() });
+      await ins("INSERT INTO fz_cxc_abonos (tenant_id,cxc_id,fecha,monto,ref_externa) VALUES (:t,:c,:f,400,'sicar:acl:sitmk')", { t: A, c: cs.id, f: hoyMx() });
+      ok('capturista no toma la foto del candado (404)', (await req('POST', '/candado/foto', { cookie: capA.cookie })).status === 404);
+      const f1 = (await req('POST', '/candado/foto', { cookie: dirA.cookie })).json;
+      ok('primera foto = base, sin avisos', f1.base === true && f1.eventos === 0);
+      await ins("UPDATE fz_cxc SET total=1300 WHERE id=:i", { i: cs.id });
+      await ins("DELETE FROM fz_cxc_abonos WHERE tenant_id=:t AND ref_externa='sicar:acl:sitmk'", { t: A });
+      const f2 = (await req('POST', '/candado/foto', { cookie: dirA.cookie })).json;
+      const cd = (await req('GET', '/candado', { cookie: dirA.cookie })).json;
+      ok('el candado avisa: total cambiado y abono quitado', f2.eventos === 2 && cd.eventos.some((e) => e.tipo === 'total_cambio' && e.folio === 'NOT 77') && cd.eventos.some((e) => e.tipo === 'abono_quitado'));
+      ok('el marcador cuenta los cambios por revisar', (await req('GET', `/marcador?fecha=${F}`, { cookie: dirA.cookie })).json.candado.sin_ver === 2);
+      ok('la otra empresa no ve esos avisos', (await req('GET', '/candado', { cookie: dirB.cookie })).json.eventos.length === 0);
+      const e1 = cd.eventos[0].id;
+      ok('solo el director marca un aviso como visto', (await req('POST', `/candado/${e1}/visto`, { cookie: capA.cookie })).status === 404 && (await req('POST', `/candado/${e1}/visto`, { cookie: dirA.cookie })).status === 200);
+      // Catálogos y áreas.
+      const pv = (await req('POST', '/proveedores', { cookie: capA.cookie, body: { nombre: 'Prov Límite' } })).json;
+      ok('proveedor: límite de crédito y clase de pago', (await req('PATCH', '/proveedores/' + pv.id, { cookie: capA.cookie, body: { limite_credito: '100000', clase_pago: 'efectivo' } })).json.clase_pago === 'efectivo');
+      ok('clase de pago inventada no se guarda', (await req('PATCH', '/proveedores/' + pv.id, { cookie: capA.cookie, body: { clase_pago: 'mixto' } })).status === 400);
+      ok('cuenta: bolsa fiscal (solo director)', (await req('PATCH', '/cuentas/' + cuA.id, { cookie: dirA.cookie, body: { bolsa: 'fiscal' } })).json.bolsa === 'fiscal' && (await req('PATCH', '/cuentas/' + cuA.id, { cookie: capA.cookie, body: { bolsa: 'efectivo' } })).status === 403);
+      ok('cliente: forma de pago y marca de complicada', (await req('PATCH', '/clientes/' + kc.id, { cookie: capA.cookie, body: { forma_pago: 'efectivo', complicada: 'si' } })).json.forma_pago === 'efectivo');
+      const nu2 = await req('POST', '/usuarios', { cookie: dirA.cookie, body: { email: `sit-fz-area-${STAMP}@example.test`, role: 'capturista', areas: ['cobranza', 'hackeo'] } });
+      ok('áreas del usuario: solo las que existen', nu2.status === 201 && nu2.json.areas.length === 1 && nu2.json.areas[0] === 'cobranza');
+      await req('PATCH', '/usuarios/' + nu2.json.id, { cookie: dirA.cookie, body: { areas: ['pagos', 'almacen'] } });
+      ok('cambiar las áreas de un usuario', (await req('GET', '/usuarios', { cookie: dirA.cookie })).json.find((u) => u.id === nu2.json.id).areas.join(',') === 'pagos,almacen');
+      mk = await req('GET', `/marcador?fecha=${F}`, { cookie: dirA.cookie });
+      ok('bolsas: la cuenta fiscal suma a la bolsa fiscal y se nombran los faltantes', mk.json.bolsas.bolsas.length === 3 && Array.isArray(mk.json.bolsas.faltantes.cuentas_sin_bolsa));
+      ok('la caja sin el efectivo de hoy capturado no suma a la bolsa (no inventa un faltante)', mk.json.bolsas.faltantes.cuentas_sin_saldo.includes('Caja (efectivo)') && mk.json.bolsas.bolsas.find((b) => b.bolsa === 'efectivo').saldo === 0);
+      ok('el tablero y la salud siguen respondiendo igual (sin regresión)', (await req('GET', '/tablero', { cookie: dirA.cookie })).status === 200 && (await req('GET', '/salud', { cookie: dirA.cookie })).status === 200);
+    }
+
     console.log('\nUsuarios');
     const nu = await req('POST', '/usuarios', { cookie: dirA.cookie, body: { email: `sit-fz-new-${STAMP}@example.test`, role: 'capturista' } });
     ok('alta con contraseña temporal mostrada una vez', nu.status === 201 && nu.json.password_temporal.length === 14);
@@ -1078,7 +1246,7 @@ const hoyMx = () => new Date(Date.now() - 6 * 3600 * 1000).toISOString().slice(0
     ok('sin excepciones', false, e && (e.stack || e.message));
   } finally {
     for (const t of tenants) {
-      for (const tb of ['fz_rep_compras', 'fz_reportes', 'fz_rep_archivos', 'fz_sicar_saldos', 'fz_sicar_docs', 'fz_sicar_imports', 'fz_api_keys', 'fz_cxc_abonos', 'fz_cxp_pagos', 'fz_movimientos', 'fz_cxc', 'fz_cxp', 'fz_fijos', 'fz_clientes', 'fz_proveedores', 'fz_cuentas', 'fz_config', 'fz_activity', 'fz_users']) {
+      for (const tb of ['fz_candado_eventos', 'fz_candado_foto', 'fz_estados_emitidos', 'fz_recibos', 'fz_reglas', 'fz_rep_compras', 'fz_reportes', 'fz_rep_archivos', 'fz_sicar_saldos', 'fz_sicar_docs', 'fz_sicar_imports', 'fz_api_keys', 'fz_cxc_abonos', 'fz_cxp_pagos', 'fz_movimientos', 'fz_cxc', 'fz_cxp', 'fz_fijos', 'fz_clientes', 'fz_proveedores', 'fz_cuentas', 'fz_config', 'fz_activity', 'fz_users']) {
         await db.query(`DELETE FROM ${tb} WHERE tenant_id=:t`, { replacements: { t } }).catch((e) => console.log('limpieza', tb, e.message));
       }
       await db.query('DELETE FROM fz_tenants WHERE id=:t', { replacements: { t } }).catch(() => {});
