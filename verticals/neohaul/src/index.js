@@ -2255,11 +2255,11 @@ api.post('/dalia/archivo', archivoUpload.single('archivo'), async (req, res) => 
     if (!pps.error && pps.filas && pps.filas.length) {
       const fid = await guardarArchivoCrudo(req, 'otro', f, type === 'application/zip' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv');
       const saldo = pps.resumen && pps.resumen.saldo != null ? Number(pps.resumen.saldo) : M.sum(pps.filas.map((x) => x.saldo || 0));
-      return conTarjeta({ tipo: 'pps', titulo: 'Importar la PPS (propuesta de pagos)', lineas: [`${pps.filas.length} facturas`, `Saldo que se debe: ${pesoTxt(saldo)}`, pps.control ? `Cuadra con sus totales: ${pps.control.cuadra ? 'sí' : 'NO'}` : null,
+      return conTarjeta({ tipo: 'pps', titulo: 'Importar la PPS (propuesta de pagos)', lineas: [`${pps.filas.length} ${pps.filas.length === 1 ? 'factura' : 'facturas'}`, `Saldo que se debe: ${pesoTxt(saldo)}`, pps.control ? `Cuadra con sus totales: ${pps.control.cuadra ? 'sí' : 'NO'}` : null,
         'Las facturas que ya existen se actualizan; las que ya no vienen se reportan, nunca se marcan pagadas solas'].filter(Boolean),
         alertas: pps.control && !pps.control.cuadra ? ['Lo que leí no suma lo que dice el renglón de totales del archivo. Revisa la PPS antes de confirmar.'] : [],
         pasos: [{ method: 'POST', path: '/gastos/importar-pps', archivo: { file_id: fid }, body: {} }], enlace: 'gastos' },
-        `Es la PPS: ${pps.filas.length} facturas por ${pesoTxt(saldo)}. Revisa la tarjeta y toca Confirmar para importarla.`);
+        `Es la PPS: ${pps.filas.length} ${pps.filas.length === 1 ? 'factura' : 'facturas'} por ${pesoTxt(saldo)}. Revisa la tarjeta y toca Confirmar para importarla.`);
     }
     const pl = D.filasPlanta(parsed.rows);
     if (!pl.error && pl.filas.length) {
