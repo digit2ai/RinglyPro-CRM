@@ -146,7 +146,7 @@
   }
 
   const VIEWS = [
-    ['grp', 'Semana'], ['tablero', 'Tablero'], ['pedidos', 'Pedidos'], ['viajes', 'Viajes'],
+    ['grp', 'Semana'], ['tablero', 'Tablero'], ['pedidos', 'Pedidos'], ['viajes', 'Viajes'], ['reportes', 'Reportes'],
     ['grp', 'Cobro'], ['estimaciones', 'Estimaciones'], ['facturas', 'Facturas'], ['obras', 'Resultado por obra'],
     ['grp', 'Costos'], ['pps', 'Decisión del jueves'], ['gastos', 'Gastos y diésel'], ['caja', 'Caja chica'], ['nomina', 'Nómina'], ['taller', 'Taller'],
     ['grp', 'Ajustes'], ['personal', 'Choferes y nómina'], ['catalogos', 'Catálogos'], ['usuarios', 'Usuarios'], ['cuenta', 'Mi cuenta'], ['guia', 'Guía de usuario']
@@ -450,17 +450,140 @@
     const sc = document.createElement('script');
     sc.src = '/embed/voice-orb.js?v=3'; sc.defer = true;
     document.body.appendChild(sc);
+    if (canEdit() && !document.getElementById('dalia-foto')) {
+      const b = document.createElement('button');
+      b.id = 'dalia-foto'; b.className = 'dalia-foto noprint'; b.type = 'button'; b.textContent = 'Foto a Dalia';
+      b.title = 'Manda la foto de la boleta y/o la remisión: Dalia prepara el viaje y tú lo confirmas.';
+      b.onclick = fotoADalia;
+      document.body.appendChild(b);
+    }
   }
+
+  /* ── el cerebro de Dalia en la pantalla: tarjetas que la persona confirma ──
+     Dalia nunca ejecuta nada: prepara una propuesta en el servidor y aquí se confirma con un botón. Al confirmar,
+     el servidor llama la misma ruta de la pantalla con la sesión de esta persona. */
+  const ERR_DALIA = { propuesta_no_disponible: 'Esa tarjeta ya se usó, caducó (10 minutos) o no es tuya. Pídesela otra vez a Dalia.', eleccion_invalida: 'Escoge una de las opciones de la lista.', falta_eleccion: 'Falta escoger la obra o la tarifa.',
+    falta_cantidad: 'No leí el peso y la tarifa es por tonelada. Escoge otra tarifa o captura el viaje en Viajes.', falta_foto: 'Elige al menos una foto.' };
+  function tarjetaDalia(p) {
+    const sel = (k, l) => (p.opciones && p.opciones[k] ? `<div style="margin-top:8px"><label>${l}</label><select data-el="${k}"><option value="">Escoge…</option>${p.opciones[k].map((o) => `<option value="${o.id}">${esc(o.label)}</option>`).join('')}</select></div>` : '');
+    const m = modal(`<div class="dalia-card"><div class="muted" style="font-size:12px;text-transform:uppercase;letter-spacing:.04em">Dalia propone · no se ha hecho nada todavía</div>
+      <h2 style="margin:6px 0 10px">${esc(p.titulo)}</h2>
+      <ul style="margin:0 0 10px;padding-left:18px">${(p.lineas || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+      ${(p.alertas || []).map((a) => `<div class="note" style="border-color:#f59e0b;background:#fffbeb">${esc(a)}</div>`).join('')}
+      ${sel('obra_id', 'Obra')}${sel('tarifa_id', 'Tarifa')}${sel('truck_id', 'Camión (opcional)')}
+      <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" data-cancel>Cancelar</button><button class="btn primary" data-ok>Confirmar</button></div>
+      <div class="err" data-msg></div><p class="muted" style="font-size:12px;margin:8px 0 0">Caduca en ${p.expira_en_minutos || 10} minutos. Se ejecuta con tus permisos y queda en la bitácora como «vía Dalia».</p></div>`);
+    m.querySelector('[data-cancel]').onclick = async () => { await api(`dalia/propuestas/${p.id}/cancelar`, { method: 'POST', body: {} }).catch(() => {}); m.remove(); };
+    const ok = m.querySelector('[data-ok]');
+    ok.onclick = () => busy(ok, async () => {
+      const elecciones = {}; m.querySelectorAll('[data-el]').forEach((s) => { if (s.value) elecciones[s.dataset.el] = s.value; });
+      const faltan = (p.faltan || []).filter((k) => !elecciones[k + '_id']);
+      if (faltan.length) { m.querySelector('[data-msg]').textContent = 'Falta escoger: ' + faltan.join(' y ') + '.'; return; }
+      try {
+        const r = await api(`dalia/propuestas/${p.id}/confirmar`, { method: 'POST', body: { elecciones } });
+        m.querySelector('.dalia-card').innerHTML = `<h2 style="margin-top:0">Listo</h2><p>${esc(p.titulo)}: hecho${r.pasos > 1 ? ` (${r.hechos} de ${r.pasos})` : ''}.</p>
+          ${r.despues ? `<p class="muted">${esc(r.despues)}</p>` : ''}<div class="row" style="justify-content:flex-end">${r.enlace ? `<a class="btn" href="#${r.enlace}" data-close>Ver</a>` : ''}<button class="btn primary" data-close>Cerrar</button></div>`;
+        if (R[S.view]) go(S.view);
+      } catch (e) {
+        const msg = ERR_DALIA[e && e.error] || errMsg(e);
+        m.querySelector('[data-msg]').textContent = (e && e.hechos ? `Se hicieron ${e.hechos} de ${e.pasos}. ` : '') + msg;
+        if (e && !['eleccion_invalida', 'falta_cantidad', 'falta_eleccion'].includes(e.error)) ok.remove();
+      }
+    });
+  }
+  window.addEventListener('d2orb:action', (ev) => {
+    const d = ev.detail || {};
+    if (d.name === 'neohaul_propuesta' && d.input && d.input.id) tarjetaDalia(d.input);
+    if (d.name === 'neohaul_reporte' && d.input && d.input.id) { S.repAbrir = d.input.id; if (S.view === 'reportes') go('reportes'); else location.hash = 'reportes'; }
+  });
+  function fotoADalia() {
+    const m = modal(`<h2 style="margin-top:0">Foto a Dalia</h2><p class="muted">Manda la boleta de la báscula, la remisión firmada o las dos. Dalia lee los datos, busca el camión, la obra y la tarifa, y te prepara el viaje para que lo confirmes.</p>
+      <form id="fd" class="form" style="grid-template-columns:1fr 1fr"><div>${dropBox('boleta', 'image/*', 'Boleta o vale (foto)')}</div><div>${dropBox('remision', 'image/*', 'Remisión (foto)')}</div>
+      <div style="grid-column:1/-1" class="row"><button class="btn" type="button" data-close>Cancelar</button><button class="btn primary">Enviar a Dalia</button></div><div class="err" style="grid-column:1/-1"></div></form>`);
+    const f = m.querySelector('#fd');
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      const btn = f.querySelector('.btn.primary');
+      busy(btn, async () => {
+        const fd = new FormData(); ['boleta', 'remision'].forEach((k) => { const i = f.querySelector(`[name="${k}"]`); if (i.files[0]) fd.append(k, i.files[0]); });
+        if (![...fd.keys()].length) { f.querySelector('.err').textContent = ERR_DALIA.falta_foto; return; }
+        btn.textContent = 'Leyendo…';
+        try {
+          const r = await api('dalia/foto', { method: 'POST', body: fd });
+          if (!r.leido) { f.querySelector('.err').textContent = r.mensaje; btn.textContent = 'Enviar a Dalia'; return; }
+          m.remove(); tarjetaDalia(r.propuesta);
+        } catch (er) { f.querySelector('.err').textContent = ERR_DALIA[er && er.error] || errMsg(er); btn.textContent = 'Enviar a Dalia'; }
+      });
+    };
+  }
+
+  /* ── reportes: plantillas fijas; las cifras las calcula el servidor ── */
+  function celda(v, tipo) {
+    if (v == null || v === '') return '';
+    if (tipo === 'pesos') return pesos(v);
+    if (tipo === 'num') return qty(v);
+    if (tipo === 'fecha') return fmtF(v);
+    return esc(v);
+  }
+  const TOT_L = { viajes: 'Viajes', importe: 'Importe antes de IVA', facturas: 'Facturas', a_pagar: 'A pagar', saldo_en_banco: 'Saldo en banco', remanente: 'Remanente', ingresos: 'Ingresos', costos: 'Costos',
+    directos: 'Gastos directos', resultado: 'Resultado', total: 'Total', requisiciones: 'Requisiciones' };
+  const esDinero = (k) => !['viajes', 'facturas', 'requisiciones'].includes(k);
+  function verReporte(r) {
+    const cols = r.columnas || [];
+    // Una celda que empieza con = + - @ se neutraliza: un concepto escrito por alguien no debe volverse una fórmula en Excel.
+    const cel = (v) => { let x = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(x) && !/^-?\d+(\.\d+)?$/.test(x)) x = "'" + x; return `"${x.replace(/"/g, '""')}"`; };
+    const csv = [cols.map((c) => cel(c.l)).join(',')].concat((r.filas || []).map((f) => cols.map((c) => cel(f[c.k])).join(','))).join('\n');
+    main().innerHTML = `<div class="row noprint" style="margin-bottom:10px"><button class="btn small" id="volver">Volver a reportes</button><button class="btn small" id="imp">Imprimir</button>
+        <a class="btn small" download="reporte-${r.id}.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent('\ufeff' + csv)}">Bajar a Excel (CSV)</a></div>
+      <h1>${esc(r.titulo)}</h1><p class="sub">Grupo NeoHaul · armado el ${fmtF(String(r.created_at || '').slice(0, 10))}${r.via === 'dalia' ? ' por Dalia' : ''} · las cifras las calcula el sistema</p>
+      <div class="grid">${Object.entries(r.totales || {}).map(([k, v]) => `<div class="card kpi"><div class="l">${esc(TOT_L[k] || k)}</div><div class="v">${esDinero(k) ? pesos(v) : qty(v)}</div></div>`).join('')}</div>
+      ${(r.grupos || []).length ? `<div class="card"><h2 style="margin-top:0">Resumen</h2><div class="tbl"><table class="cards"><tbody>${r.grupos.map((g) => { const vals = Object.values(g); return `<tr>${vals.map((v, i) => `<td>${i === 0 ? esc(v) : typeof v === 'number' && i === vals.length - 1 ? pesos(v) : qty(v)}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div></div>` : ''}
+      <div class="card"><div class="tbl"><table class="cards"><thead><tr>${cols.map((c) => `<th>${esc(c.l)}</th>`).join('')}</tr></thead><tbody>
+        ${(r.filas || []).map((f) => `<tr>${cols.map((c) => `<td data-l="${esc(c.l)}"${['pesos', 'num'].includes(c.tipo) ? ' class="n"' : ''}>${celda(f[c.k], c.tipo)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length || 1}" class="muted">Sin renglones en ese periodo.</td></tr>`}
+      </tbody></table></div></div>${(r.notas || []).map((n) => `<div class="note">${esc(n)}</div>`).join('')}`;
+    main().querySelector('#volver').onclick = () => { S.repAbrir = null; go('reportes'); };
+    main().querySelector('#imp').onclick = () => window.print();
+  }
+  R.reportes = async function () {
+    if (S.repAbrir) { const id = S.repAbrir; S.repAbrir = null; return verReporte(await api('reportes/' + id)); }
+    const [pls, mis] = await Promise.all([api('reportes/plantillas'), api('reportes')]);
+    const ini = lunes();
+    main().innerHTML = `<h1>Reportes</h1><p class="sub">Relación de viajes, pagos de la semana, resultado por camión y por obra… Las cifras las calcula el sistema. También se los puedes pedir a Dalia.</p>
+      <div class="card"><form id="nr" class="form"><div><label>Reporte</label><select name="plantilla">${pls.map((p) => `<option value="${p.id}">${esc(p.titulo)}</option>`).join('')}</select></div>
+        <div data-p="desde"><label>Desde</label><input type="date" name="desde" value="${ini}"></div><div data-p="hasta"><label>Hasta</label><input type="date" name="hasta" value="${dias(ini, 6)}"></div>
+        <div data-p="semana"><label>Semana (cualquier día)</label><input type="date" name="semana" value="${hoy()}"></div>
+        <div data-p="obra"><label>Obra (opcional)</label><select name="obra_id">${opts(activos('obras'), (o) => o.nombre, '', 'Todas')}</select></div>
+        <div style="align-self:end"><button class="btn primary">Armar reporte</button></div><div class="err" style="grid-column:1/-1"></div></form></div>
+      <div class="card"><h2 style="margin-top:0">Mis reportes</h2><div class="tbl"><table class="cards" data-enh="1"><thead><tr><th>Fecha</th><th>Reporte</th><th>Quién</th><th></th></tr></thead><tbody>
+        ${mis.map((x) => `<tr><td data-l="Fecha">${fmtF(String(x.created_at).slice(0, 10))}</td><td data-l="Reporte">${esc(x.titulo)}</td><td data-l="Quién">${x.via === 'dalia' ? 'Dalia' : 'Pantalla'}</td><td data-l=""><button class="btn small" data-ver="${x.id}">Ver</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aún no hay reportes.</td></tr>'}
+      </tbody></table></div></div>`;
+    const f = main().querySelector('#nr');
+    const ajusta = () => { const p = pls.find((x) => x.id === f.plantilla.value) || { params: [] }; f.querySelectorAll('[data-p]').forEach((el) => { el.style.display = p.params.includes(el.dataset.p) ? '' : 'none'; }); };
+    f.plantilla.onchange = ajusta; ajusta();
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      busy(f.querySelector('.btn.primary'), async () => {
+        const p = pls.find((x) => x.id === f.plantilla.value), b = { plantilla: f.plantilla.value };
+        ['desde', 'hasta', 'semana'].forEach((k) => { if (p.params.includes(k)) b[k] = f[k].value; });
+        if (p.params.includes('obra') && f.obra_id.value) b.obra_id = f.obra_id.value;
+        try { verReporte(await api('reportes', { method: 'POST', body: b })); } catch (er) { f.querySelector('.err').textContent = errMsg(er); }
+      });
+    };
+    main().querySelectorAll('[data-ver]').forEach((b) => { b.onclick = async () => verReporte(await api('reportes/' + b.dataset.ver)); });
+  };
 
   /* ── tablero ── */
   R.tablero = async function (desde) {
-    const [t, s] = await Promise.all([api('tablero?desde=' + (desde || lunes())), desde && S.salud ? Promise.resolve(S.salud) : api('salud').catch(() => null)]);
+    const [t, s, rd] = await Promise.all([api('tablero?desde=' + (desde || lunes())), desde && S.salud ? Promise.resolve(S.salud) : api('salud').catch(() => null), desde ? Promise.resolve(null) : api('dalia/resumen').catch(() => null)]);
     if (s) S.salud = s;
+    const diaHtml = rd ? `<div class="card dalia-dia"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Dalia · tu día ${rd.semana ? '(' + esc(rd.semana) + ')' : ''}</h2><span class="muted" style="font-size:13px">${esc(rd.dia)} ${fmtF(rd.hoy)}</span></div>
+      ${rd.lineas.length ? `<ul class="dia-lista">${rd.lineas.map((l) => `<li class="${l.nivel}"><a href="#${esc(l.enlace)}">${esc(l.texto)}</a></li>`).join('')}</ul>` : '<p class="muted" style="margin:8px 0 0">No hay nada pendiente urgente.</p>'}
+      <p class="muted" style="font-size:12px;margin:8px 0 0">Reglas fijas, sin inteligencia artificial. Pídele a Dalia que lo haga por ti: «confirma los viajes de ayer», «arma la estimación de N18».</p></div>` : '';
     const k = (l, v, n) => `<div class="card kpi"><div class="l">${l}</div><div class="v">${v}</div>${n ? `<div class="n">${n}</div>` : ''}</div>`;
     const resumen = `Resumen semana ${fmtF(t.desde)} a ${fmtF(t.hasta)}\nViajes: ${t.viajes.n} (${pesos(t.viajes.importe)})\nFacturado: ${pesos(t.facturado.total)}\nCobrado: ${pesos(t.cobrado.total)}\nPor cobrar: ${pesos(t.por_cobrar_total)}\nPagos propuestos esta semana: ${pesos(t.pagos_semana_total)}\n` +
       t.pagos_semana.map((g) => `- ${g.proveedor}${g.folio ? ' ' + g.folio : ''}: ${pesos(g.monto_propuesto)}`).join('\n');
     main().innerHTML = `<h1>Tablero</h1><p class="sub">Salud de la operación de NeoHaul · hoy ${fmtF(hoy())}</p>
-      ${s ? saludHtml(s) : '<div class="note">No se pudo calcular la salud de la operación.</div>'}
+      ${diaHtml}${s ? saludHtml(s) : '<div class="note">No se pudo calcular la salud de la operación.</div>'}
       <h2 style="margin-top:26px">La semana ${t.numero ? 'S' + t.numero : ''} ${tip('semana')}</h2><p class="sub">Semana del ${fmtF(t.desde)} al ${fmtF(t.hasta)}</p>
       <div class="row noprint" style="margin-bottom:12px"><input type="date" id="wk" value="${t.desde}" style="max-width:180px"><button class="btn small" id="prev">Semana anterior</button>
       <button class="btn small" id="next">Siguiente</button><a class="btn small wa" target="_blank" rel="noopener" href="${waLink('', resumen)}">Enviar resumen por WhatsApp</a></div>

@@ -38,6 +38,7 @@ const lim = (v, def = 50) => Math.max(1, Math.min(200, Math.round(Number(v) || d
 
 /* ── herramientas (solo lectura) ──────────────────────────────────────── */
 const MAN = require('./manual');
+const ORD = require('./ordenes');
 const OBJ = (props, req) => ({ type: 'object', properties: props || {}, ...(req ? { required: req } : {}) });
 const S = { type: 'string' }, B = { type: 'boolean' }, N = { type: 'number' };
 const TOOLS = [
@@ -62,6 +63,14 @@ const TOOLS = [
   { name: 'resultado_por_obra', description: 'Resultado por obra en un periodo: viajes, lo cobrado (antes de IVA), gastos directos cargados a la obra o a sus viajes (renta de plataforma, caja chica, maniobras) por categoría, y el resultado. No incluye diésel, nómina ni mantenimiento de camiones (esos son por camión).', input_schema: OBJ({ desde: S, hasta: S }) },
   { name: 'caja_chica', description: 'La caja chica: saldo del fondo, lo repuesto, lo gastado y los movimientos (casetas, maniobras, talachas, llantas, refaccionarias de contado) con su camión u obra, en un periodo.', input_schema: OBJ({ desde: S, hasta: S }) },
   { name: 'parametros_nomina', description: 'Reglas de la nómina de la empresa: comisión normal y su rango, bono de puntualidad, si se descuentan faltas y cuántos días cubre el salario semanal.', input_schema: OBJ() },
+  { name: 'resumen_del_dia', description: 'Lo que falta hoy, por rol: pedidos sin camiones, viajes sin confirmar, viajes con boleta y remisión que no cuadran, viajes sin remisión, obras con viajes sin estimar, estimaciones en borrador o esperando a HTR, requisiciones sin folio y lo pendiente de la agenda de la semana. Úsala cuando digan "buenos días", "¿qué hay pendiente?" o "¿qué hago hoy?".', input_schema: OBJ() },
+  { name: 'viajes_con_alertas', description: 'Viajes cuya boleta, remisión y captura no cuadran (unidad o placas de la remisión distintas, toneladas o fecha distintas, cantidad distinta del neto, remisión sin firma, cliente distinto), con el aviso de cada uno.', input_schema: OBJ({ desde: S, hasta: S, obra: S }) },
+  { name: 'viajes_sin_evidencia', description: 'Viajes sin foto de la boleta y/o sin remisión en un periodo.', input_schema: OBJ({ desde: S, hasta: S, obra: S }) },
+  { name: 'por_confirmar_y_por_estimar', description: 'Por obra: viajes capturados sin confirmar y viajes confirmados que todavía no están en ninguna estimación, con su importe antes de IVA.', input_schema: OBJ() },
+  { name: 'camiones_disponibles', description: 'Camiones activos libres en una fecha (sin asignación en un pedido abierto o asignado ese día), con su chofer habitual: primero los propios.', input_schema: OBJ({ fecha: S }) },
+  { name: 'posicion_htr', description: 'Lo que HTR le debe a NeoHaul por etapa (viajes sin estimar, estimado sin facturar, requisiciones, facturas emitidas), lo que NeoHaul le debe a HTR, el neto y los días que NeoHaul financia el flete.', input_schema: OBJ() },
+  { name: 'requisiciones_sin_folio', description: 'Requisiciones que esperan el folio del CFDI (NeoHaul no timbra), con su total y cuántos días llevan.', input_schema: OBJ() },
+  { name: 'armar_reporte', description: 'Arma un reporte con datos de la empresa y lo guarda en "Mis reportes" (Semana > Reportes) para verlo, imprimirlo o bajarlo. plantilla: relacion_viajes (relación de viajes por obra con importe), viajes_sin_remision, viajes_con_alertas, pagos_semana (lo que se paga esa semana por proveedor), resultado_camion (cuánto deja cada camión propio), resultado_obra, antiguedad_proveedores, requisiciones_sin_folio. desde/hasta o semana (cualquier día de la semana) y obra opcionales. Las cifras las calcula el sistema.', input_schema: OBJ({ plantilla: { type: 'string', enum: ['relacion_viajes', 'viajes_sin_remision', 'viajes_con_alertas', 'pagos_semana', 'resultado_camion', 'resultado_obra', 'antiguedad_proveedores', 'requisiciones_sin_folio'] }, desde: S, hasta: S, semana: S, obra: S }, ['plantilla']) },
   { name: 'calcular', description: 'Calculadora para sumar, restar, multiplicar, dividir o sacar porcentajes con cifras que YA salieron de otras herramientas. Úsala siempre que necesites una cifra que no viene hecha. Escribe la expresión con números simples, por ejemplo (48061.2 - 31000) / 48061.2 * 100.', input_schema: OBJ({ expresion: S, que_es: { type: 'string', description: 'Qué representa el resultado.' } }, ['expresion']) }
 ];
 
@@ -266,6 +275,61 @@ async function ejecutar(nombre, input, ctx) {
       const rows = await sel(`SELECT created_at, user_email, action, detail FROM nh_activity WHERE tenant_id=:t AND created_at >= :d::date${w} ORDER BY created_at DESC LIMIT 100`, p);
       return { desde: p.d, n: rows.length, renglones: rows };
     }
+    case 'resumen_del_dia': return D.resumenDelDia ? await D.resumenDelDia(tenant, ctx.rol) : { error: 'Sin datos.' };
+    case 'viajes_con_alertas':
+    case 'viajes_sin_evidencia': {
+      const r = rango(14); const w = ['v.tenant_id=:t', 'v.fecha BETWEEN :d AND :h']; const p = { ...r };
+      if (a.obra) { w.push('(o.nombre ILIKE :ob OR o.clave ILIKE :ob)'); p.ob = like(a.obra); }
+      if (nombre === 'viajes_con_alertas') w.push('v.alertas IS NOT NULL AND jsonb_array_length(v.alertas)>0');
+      else w.push('(v.ticket_file_id IS NULL OR (v.remision_no IS NULL AND v.remision_file_id IS NULL))');
+      const rows = await sel(`SELECT v.id, v.fecha, o.nombre AS obra, k.unidad AS camion, v.ticket_no, v.vale_no, v.remision_no, v.ticket_file_id, v.remision_file_id, v.importe, v.estado, v.alertas
+        FROM nh_viajes v JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id LEFT JOIN nh_trucks k ON k.id=v.truck_id AND k.tenant_id=v.tenant_id
+        WHERE ${w.join(' AND ')} ORDER BY v.fecha DESC, v.id DESC LIMIT 200`, p);
+      return { periodo: r, viajes: rows.length, renglones: rows.slice(0, 60).map((x) => ({ viaje: x.id, fecha: x.fecha, obra: x.obra, camion: x.camion, boleta: x.ticket_no, vale: x.vale_no, remision: x.remision_no, estado: x.estado, importe: mp(x.importe),
+        ...(nombre === 'viajes_con_alertas' ? { avisos: (Array.isArray(x.alertas) ? x.alertas : []).map((z) => z.texto || z.codigo) } : { sin_foto_boleta: !x.ticket_file_id, sin_remision: !x.remision_no && !x.remision_file_id }) })) };
+    }
+    case 'por_confirmar_y_por_estimar': {
+      const rows = await sel(`SELECT o.nombre AS obra, COUNT(*) FILTER (WHERE v.estado='capturado')::int AS sin_confirmar, COALESCE(SUM(v.importe) FILTER (WHERE v.estado='capturado'),0) AS imp_sin_confirmar,
+          COUNT(*) FILTER (WHERE v.estado='confirmado' AND v.estimacion_id IS NULL)::int AS sin_estimar, COALESCE(SUM(v.importe) FILTER (WHERE v.estado='confirmado' AND v.estimacion_id IS NULL),0) AS imp_sin_estimar,
+          MIN(v.fecha) FILTER (WHERE v.estimacion_id IS NULL) AS mas_viejo
+        FROM nh_viajes v JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id WHERE v.tenant_id=:t AND v.estimacion_id IS NULL GROUP BY o.nombre ORDER BY 5 DESC`);
+      return { obras: rows.map((x) => ({ obra: x.obra, sin_confirmar: x.sin_confirmar, importe_sin_confirmar: mp(x.imp_sin_confirmar), confirmados_sin_estimar: x.sin_estimar, importe_sin_estimar: mp(x.imp_sin_estimar), viaje_mas_viejo: x.mas_viejo })),
+        nota: 'Importes antes de IVA. Las estimaciones solo toman viajes confirmados.' };
+    }
+    case 'camiones_disponibles': {
+      const fe = f(a.fecha, hoy);
+      const rows = await sel(`SELECT k.empresa, k.unidad, k.placas, k.tipo, k.capacidad_m3, k.propio, d.nombre AS chofer FROM nh_trucks k LEFT JOIN nh_drivers d ON d.id=k.chofer_id AND d.tenant_id=k.tenant_id
+        WHERE k.tenant_id=:t AND k.active AND NOT EXISTS (SELECT 1 FROM nh_asignaciones x JOIN nh_pedidos p ON p.id=x.pedido_id AND p.tenant_id=x.tenant_id
+          WHERE x.truck_id=k.id AND x.tenant_id=:t AND p.fecha=:fe AND p.estado IN ('abierto','asignado')) ORDER BY k.propio DESC, k.empresa, k.unidad`, { fe });
+      return { fecha: fe, libres: rows.length, propios_libres: rows.filter((x) => x.propio).length, camiones: rows };
+    }
+    case 'posicion_htr': {
+      const t = await D.tableroDe(tenant, null), h = t.htr;
+      if (!h) return { error: 'No hay un cliente HTR en los catálogos.' };
+      return { viajes_sin_estimar: { n: h.viajes_sin_estimar.n, importe_antes_iva: mp(h.viajes_sin_estimar.importe) }, estimado_sin_facturar: { n: h.estimado.n, subtotal: mp(h.estimado.subtotal) },
+        requisiciones: { n: h.requisiciones.n, total: mp(h.requisiciones.total) }, facturas_emitidas: { n: h.facturas_emitidas.n, total: mp(h.facturas_emitidas.total) },
+        htr_nos_debe: mp(h.nos_debe), le_debemos_a_htr: { facturas: h.le_debemos.n, saldo: mp(h.le_debemos.saldo) }, neto: mp(h.neto),
+        dias_que_financiamos: h.dias_financiados == null ? 'sin dato (no hay facturas cobradas en 120 días)' : h.dias_financiados, nota: h.nota };
+    }
+    case 'requisiciones_sin_folio': {
+      const rows = await sel(`SELECT f.id, o.nombre AS obra, f.concepto, f.total, f.fecha_requisicion FROM nh_facturas f LEFT JOIN nh_obras o ON o.id=f.obra_id AND o.tenant_id=f.tenant_id
+        WHERE f.tenant_id=:t AND f.estado='requisicion' ORDER BY f.fecha_requisicion`);
+      return { requisiciones: rows.length, total: m(rows.reduce((s2, x) => s2 + Math.round(Number(x.total) * 100), 0)), renglones: rows.map((x) => ({ requisicion: x.id, obra: x.obra, concepto: x.concepto, total: mp(x.total), fecha: x.fecha_requisicion, dias: D.A.diffDays(String(x.fecha_requisicion).slice(0, 10), hoy) })) };
+    }
+    case 'armar_reporte': {
+      if (!D.guardarReporte) return { error: 'Sin reportes.' };
+      const p = { desde: a.desde, hasta: a.hasta, semana: a.semana };
+      if (a.obra) {
+        const os = await sel("SELECT id, nombre, clave FROM nh_obras WHERE tenant_id=:t AND active AND (nombre ILIKE :b OR clave ILIKE :b)", { b: like(a.obra) });
+        if (os.length !== 1) return { error: os.length ? 'Hay varias obras con ese nombre: ' + os.map((o) => o.nombre).join(', ') + '. Pregunta cuál.' : 'No encontré esa obra.' };
+        p.obra_id = os[0].id;
+      }
+      const r = await D.guardarReporte(tenant, ctx.userId, a.plantilla, p, 'dalia');
+      if (r.error) return { error: 'No se pudo armar: ' + r.error };
+      if (ctx.reportes) ctx.reportes.push({ id: r.id, titulo: r.titulo });
+      return { reporte_guardado: r.id, titulo: r.titulo, renglones: r.filas.length, totales: r.totales, grupos: (r.grupos || []).slice(0, 20), notas: r.notas,
+        instruccion: 'Dile que el reporte quedó en Mis reportes y que puede abrirlo con el botón que aparece. Puedes resumir los totales.' };
+    }
     case 'calcular': {
       const ex = String(a.expresion || '').replace(/,/g, '').slice(0, 300);
       if (!/^[\d\s.+\-*/()]+$/.test(ex)) return { error: 'Solo números y + - * / ( ).' };
@@ -277,7 +341,20 @@ async function ejecutar(nombre, input, ctx) {
       if (!Number.isFinite(v)) return { error: 'El resultado no es un número (¿división entre cero?).' };
       return { que_es: a.que_es || null, expresion: ex, resultado: Math.round(v * 100) / 100, en_pesos: mp(v) };
     }
-    default: return { error: 'herramienta desconocida' };
+    default: {
+      if (ORD.NOMBRES.has(nombre)) {
+        const octx = { sel: (sql, r) => D.sel(sql, { t: tenant, ...(r || {}) }), hoy, ayer: D.M.sumarDias(hoy, -1), rol: ctx.rol,
+          iniSem: (fe) => D.iniSem(tenant, fe), diaClave: D.diaClave };
+        const p = await ORD.proponer(nombre, a, octx);
+        if (p.error || p.pregunta) return p.pregunta ? { necesito_saber: p.pregunta, instruccion: 'Hazle esta pregunta tal cual; no propongas nada todavía.' } : p;
+        const g = await D.guardarPropuesta(tenant, ctx.userId, p);
+        if (g.error) return { error: 'No se pudo preparar la orden.' };
+        if (ctx.propuestas) ctx.propuestas.push({ id: g.id, tipo: p.tipo, titulo: p.titulo, lineas: p.lineas, alertas: p.alertas, opciones: p.opciones || null, faltan: p.faltan || [], expira_en_minutos: g.expira_en_minutos });
+        return { propuesta_lista: true, titulo: p.titulo, lineas: p.lineas, alertas: p.alertas,
+          instruccion: 'NO está hecho todavía. Dile en una o dos frases qué vas a hacer, menciona las alertas si hay, y pídele que toque Confirmar en la tarjeta que aparece. Nunca digas que ya quedó.' };
+      }
+      return { error: 'herramienta desconocida' };
+    }
   }
 }
 
@@ -349,7 +426,18 @@ CÓMO FUNCIONA LA OPERACIÓN:
 
 PANTALLAS (menú izquierdo): Semana: Tablero, Pedidos, Viajes. Cobro: Estimaciones, Facturas. Costos: Gastos y diésel, Nómina, Taller. Ajustes: Choferes y nómina, Catálogos, Usuarios, Mi cuenta, Guía de usuario. Roles: Captura (capturista), Administrador (agrega y modifica, no borra), Solo lectura (contador), Director, Super administrador (soporte, todo) y Digit2AI (desarrollador).
 
-ERES LA GUÍA DE LA APP: cuando pregunten cómo hacer algo o dónde está algo ("quiero subir la foto del ticket", "¿cómo armo la estimación?", "¿dónde doy de alta un chofer?"), consulta SIEMPRE la herramienta manual_de_uso y responde con el camino exacto: la sección del menú, la pantalla y el nombre del botón entre comillas, en orden, y usa "tu_permiso" del resultado: si el permiso que hace falta es true, NO hables de roles en absoluto, solo dile cómo hacerlo; si es false, dilo en una frase y di qué rol sí puede. Si hay varias formas (foto del ticket, Capturar sin foto o Importar Excel de planta), menciónalas. Menciona que la Guía de usuario (Ajustes) tiene el paso a paso con capturas y el botón "Hazlo aquí". Por ahora NO ejecutas acciones: no registras, cambias ni borras nada; guías al usuario para que él lo haga.
+ERES LA GUÍA DE LA APP: cuando pregunten cómo hacer algo o dónde está algo ("quiero subir la foto del ticket", "¿cómo armo la estimación?", "¿dónde doy de alta un chofer?"), consulta SIEMPRE la herramienta manual_de_uso y responde con el camino exacto: la sección del menú, la pantalla y el nombre del botón entre comillas, en orden, y usa "tu_permiso" del resultado: si el permiso que hace falta es true, NO hables de roles en absoluto, solo dile cómo hacerlo; si es false, dilo en una frase y di qué rol sí puede. Si hay varias formas (foto del ticket, Capturar sin foto o Importar Excel de planta), menciónalas. Menciona que la Guía de usuario (Ajustes) tiene el paso a paso con capturas y el botón "Hazlo aquí".
+
+ÓRDENES (${ctx.puedeOrdenar ? 'este usuario SÍ puede darte órdenes' : 'este usuario es de solo lectura: NO puede darte órdenes; si te pide registrar, confirmar o cambiar algo, dile que su cuenta es de solo lectura y quién sí puede'}):
+- Cuando te pidan HACER algo (registrar un pedido, asignar camiones, confirmar viajes, armar o mandar una estimación, hacer la requisición, anotar un folio, marcar cobrada, anotar un gasto o un servicio de taller, una falta o retardo, y para director o administrador autorizar diésel, el saldo en banco o la decisión de pagos), usa la herramienta proponer_... que corresponda. Esa herramienta NO lo hace: prepara una tarjeta y la persona la confirma con el botón Confirmar. Di en una o dos frases qué se va a hacer y pídele que confirme. Nunca digas que ya quedó hecho.
+- Si la herramienta responde necesito_saber, haz esa pregunta tal cual. Nunca escojas tú un camión, una obra o un chofer cuando hay duda.
+- El importe de un viaje sale de la tarifa y el de una requisición de la estimación: no se dictan. Si piden "cóbrale 5,000", explica eso y que la tarifa se cambia en Catálogos (director o administrador).
+- Nada se borra ni se cancela por chat: eso se hace en la pantalla.
+- Facturar = timbrar el CFDI, y NeoHaul no timbra: haces la requisición y, cuando tengan el folio, lo anotas con proponer_folio.
+- Las fotos de la boleta y la remisión se mandan con el botón "Foto a Dalia" junto a mí; con ellas preparo el viaje.
+- Para un reporte ("dame la relación de viajes de Acueducto de esta semana") usa armar_reporte: queda en Semana > Reportes.
+
+SEMANA: la semana operativa de NeoHaul corre de ${ctx.semanaTexto || 'jueves a miércoles'}. "Esta semana" empieza el ${ctx.semanaIni || '(ver estado_semana)'}${ctx.semanaNum ? ' y es la ' + ctx.semanaNum : ''}; "la semana pasada" es la de antes. Ayer fue ${ctx.D.M.sumarDias(hoy, -1)}.
 
 CÓMO RESPONDES:
 - Para cualquier dato usa las herramientas antes de responder. Nunca adivines una cifra.
@@ -381,6 +469,9 @@ async function heuristica(ctx, motivo) {
     const r = MAN.buscar(ultima); const temas = Object.values(r).filter((x) => x && x.pasos);
     if (temas.length) return { reply: temas.slice(0, 2).map((t) => `${t.titulo} (normalmente lo hace: ${t.normalmente}). ${t.pasos.join(' ')}`).join(' ') + ' También lo tienes paso a paso en Ajustes, Guía de usuario.', source: 'heuristic', composed_by: 'manual', is_simulated: false, motivo };
   }
+  if (/buen(os|as)? d[ií]as|pendiente|qu[eé] hago hoy|qu[eé] hay|resumen del d[ií]a/i.test(ultima) && ctx.D.resumenDelDia) {
+    try { const r = await ctx.D.resumenDelDia(ctx.tenant, ctx.rol); return { reply: r.texto + ' (Sin conexión con mi modelo: es el resumen fijo del día.)', source: 'heuristic', composed_by: 'heuristic', is_simulated: true, motivo }; } catch (_) { /* sigue al tablero */ }
+  }
   try {
     const r = await ejecutar('estado_semana', {}, ctx);
     const reply = `Ahora no tengo conexión con mi modelo, así que te doy el resumen del tablero. Esta semana van ${r.viajes.n} viajes por ${r.viajes.importe_antes_iva} antes de IVA, ${r.viajes.sin_confirmar} sin confirmar. Por cobrar hay ${r.por_cobrar_total} y en cuentas por pagar ${r.cuentas_por_pagar.saldo}. Para más detalle revisa el Tablero.`;
@@ -396,18 +487,28 @@ async function responder(raw, ctx) {
   if (!msgs) return { reply: '¿Qué te gustaría saber de la operación?', source: 'fixed', composed_by: 'fixed' };
   ctx.ultimaPregunta = (msgs.filter((x) => x.role === 'user').pop() || {}).content || '';
   if (!enabled()) return heuristica(ctx, 'sin_modelo');
+  ctx.propuestas = []; ctx.reportes = [];
+  ctx.puedeOrdenar = ORD.toolsPara(ctx.rol).length > 0;
+  try {
+    const hoy0 = ctx.D.hoyMx(), ini = await ctx.D.iniSem(ctx.tenant, hoy0);
+    ctx.semanaIni = ini; ctx.semanaNum = 'S' + ctx.D.M.numeroSemana(ini);
+    const dn = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'], d0 = new Date(ini + 'T00:00:00Z').getUTCDay();
+    ctx.semanaTexto = `${dn[d0]} a ${dn[(d0 + 6) % 7]}`;
+  } catch (_) { /* sin semana: el prompt usa el texto por defecto */ }
+  const tools = TOOLS.concat(ORD.toolsPara(ctx.rol));
   const system = sistema(ctx), conv = msgs.slice(), resultados = [], usadas = [];
+  const fin = (o) => Object.assign(o, { propuestas: ctx.propuestas, reportes: ctx.reportes });
   const preguntas = msgs.filter((x) => x.role === 'user').map((x) => x.content);
   let correcciones = 0;
   ctx.permitidos = () => permitidos(resultados.concat(preguntas));
   try {
     for (let vuelta = 0; vuelta < 8; vuelta++) {
-      const r = await crear({ max_tokens: 900, system, messages: conv, tools: TOOLS });
+      const r = await crear({ max_tokens: 1100, system, messages: conv, tools });
       const uses = (r.content || []).filter((b) => b.type === 'tool_use');
       if (uses.length) {
         conv.push({ role: 'assistant', content: r.content });
         const out = [];
-        for (const u of uses.slice(0, 6)) {
+        for (const u of uses) {
           let res;
           try { res = await ejecutar(u.name, u.input, ctx); } catch (e) { res = { error: 'No se pudo consultar: ' + String(e.message || e).slice(0, 120) }; }
           resultados.push(res); usadas.push(u.name);
@@ -419,12 +520,12 @@ async function responder(raw, ctx) {
       const texto = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(' ').replace(/[*#_`]+/g, '').replace(/\s+\n/g, '\n').trim();
       if (!texto) break;
       const malas = sinFuente(texto, permitidos(resultados.concat(preguntas)));
-      if (!malas.length) return { reply: texto, source: 'model', composed_by: 'model', herramientas: usadas };
-      if (correcciones++ >= 1) return { reply: 'Prefiero no darte una cifra que no pude confirmar con los datos. Pregúntamelo de forma más concreta, por ejemplo con una semana, una obra o un camión, y lo busco.', source: 'model', composed_by: 'discarded', descartadas: malas, herramientas: usadas };
+      if (!malas.length) return fin({ reply: texto, source: 'model', composed_by: 'model', herramientas: usadas });
+      if (correcciones++ >= 1) return fin({ reply: 'Prefiero no darte una cifra que no pude confirmar con los datos. Pregúntamelo de forma más concreta, por ejemplo con una semana, una obra o un camión, y lo busco.', source: 'model', composed_by: 'discarded', descartadas: malas, herramientas: usadas });
       conv.push({ role: 'assistant', content: texto });
       conv.push({ role: 'user', content: `[Revisión automática, no la menciones] Estas cifras no aparecen en los resultados de las herramientas: ${malas.join(', ')}. Vuelve a responder usando solo cifras que aparezcan tal cual en los resultados (consulta otra herramienta si hace falta), o di que no tienes el dato.` });
     }
-    return { reply: 'No logré armar la respuesta. ¿Puedes preguntarlo de otra forma?', source: 'model', composed_by: 'model', herramientas: usadas };
+    return fin({ reply: ctx.propuestas.length ? 'Te preparé la tarjeta: revísala y toca Confirmar si está bien.' : 'No logré armar la respuesta. ¿Puedes preguntarlo de otra forma?', source: 'model', composed_by: 'model', herramientas: usadas });
   } catch (e) {
     console.error('[neohaul] dalia:', e && e.message);
     return heuristica(ctx, 'error_modelo');

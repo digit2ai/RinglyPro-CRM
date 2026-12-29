@@ -769,11 +769,97 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     const dRo = await require('./src/dalia')._ejecutar('resultado_por_obra', { desde: '2026-12-11', hasta: '2026-12-11', tenant_id: B }, { tenant: A, rol: 'director', D: router._daliaDeps() });
     ok('Dalia: el resultado por obra es el mismo de la pantalla y un tenant_id no cambia la empresa', near(((dRo.filas || []).find((f) => f.obra_id === obra.id) || {}).resultado, fo.resultado));
     }
+
+    console.log('\nEl cerebro de Dalia: órdenes con confirmación, foto, reportes y resumen del día');
+    {
+      const DL = require('./src/dalia'), ORD = require('./src/ordenes'), deps = router._daliaDeps();
+      const osrc = fs.readFileSync(path.join(__dirname, 'src', 'ordenes.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      ok('ordenes.js no escribe ni llega a un modelo', !/\b(INSERT|UPDATE|DELETE\s+FROM)\b/.test(osrc) && !/anthropic/i.test(osrc));
+      ok('ninguna orden puede llamar un DELETE', ORD.PASOS_PERMITIDOS.every(([m]) => m !== 'DELETE') && !ORD.pasoPermitido({ method: 'DELETE', path: '/viajes/1' }));
+      ok('una orden no cancela una factura', !ORD.pasoPermitido({ method: 'PATCH', path: '/facturas/1', body: { estado: 'cancelada' } }) && ORD.pasoPermitido({ method: 'PATCH', path: '/facturas/1', body: { estado: 'emitida', folio: 'A1' } }));
+      ok('una orden no llama rutas fuera de la lista (usuarios, tarifas)', !ORD.pasoPermitido({ method: 'POST', path: '/usuarios' }) && !ORD.pasoPermitido({ method: 'PATCH', path: '/tarifas/1' }));
+      ok('ninguna orden recibe empresa ni usuario', ORD.TOOLS.every((t) => !/tenant|user_id|usuario_id/.test(JSON.stringify(t.input_schema))));
+      ok('el contador no recibe órdenes; la capturista no recibe las del director', ORD.toolsPara('contador').length === 0 && !ORD.toolsPara('capturista').some((t) => t.name === 'proponer_saldo_banco') && ORD.toolsPara('director').some((t) => t.name === 'proponer_saldo_banco'));
+      const lista = [{ id: 1, unidad: 'RG-06-36-B (03)', placas: 'RG-06-36-B', propio: true, empresa: 'NeoHaul' }, { id: 2, unidad: 'TTS 03', placas: 'XX1', propio: false, empresa: 'TTS' }, { id: 3, unidad: 'RM-02-22-B (04)', placas: 'RM-02-22-B', propio: true, empresa: 'NeoHaul' }];
+      ok('«el 03» es el propio cuando hay uno ajeno con el mismo número', ORD.buscarCamion(lista, 'el 03').map((k) => k.id).join() === '1');
+      ok('por placas sin guiones', ORD.buscarCamion(lista, 'RG0636B').map((k) => k.id).join() === '1' && ORD.buscarCamion(lista, 'GNH003').map((k) => k.id).join() === '1');
+      ok('una obra ambigua devuelve las dos (se pregunta)', ORD.buscarObra([{ id: 1, nombre: 'Bacheo Santiago Norte' }, { id: 2, nombre: 'Bacheo Santiago Sur' }], 'Santiago').length === 2);
+      const meCap = (await req('GET', '/auth/me', { cookie: capA })).json.user, meDir = (await req('GET', '/auth/me', { cookie: dirA })).json.user, meCon = (await req('GET', '/auth/me', { cookie: conA })).json.user;
+      const fz = '2031-03-05';
+      const vz = (await req('POST', '/viajes', { cookie: capA, body: { fecha: fz, obra_id: obra.id, tarifa_id: tar22.id, truck_id: t1.id, cantidad: 10 } })).json;
+      ok('viaje de prueba capturado', vz && vz.estado === 'capturado');
+      const cx = (rol, userId) => ({ tenant: A, rol, userId, D: deps, propuestas: [] });
+      const cCap = cx('capturista', meCap.id);
+      const pr = await DL._ejecutar('proponer_confirmar_viajes', { desde: fz, hasta: fz, tenant_id: B }, cCap);
+      ok('la orden solo prepara: el viaje sigue sin confirmar', pr.propuesta_lista === true && (await db.query('SELECT estado FROM nh_viajes WHERE id=:id', { replacements: { id: vz.id }, type: db.QueryTypes.SELECT }))[0].estado === 'capturado');
+      const pid = cCap.propuestas[0] && cCap.propuestas[0].id;
+      ok('la tarjeta trae el importe calculado y no se inventa (sale de la tarifa)', !!pid && cCap.propuestas[0].lineas.some((l) => l.includes('$220.00')));
+      ok('otra empresa no confirma la tarjeta', (await req('POST', `/dalia/propuestas/${pid}/confirmar`, { cookie: dirB, body: {} })).status === 404);
+      ok('otra persona de la misma empresa no confirma la tarjeta', (await req('POST', `/dalia/propuestas/${pid}/confirmar`, { cookie: dirA, body: {} })).status === 404);
+      const conf = await req('POST', `/dalia/propuestas/${pid}/confirmar`, { cookie: capA, body: {} });
+      ok('quien la pidió confirma y se ejecuta con la ruta de la pantalla', conf.status === 200 && conf.json.ok && (await db.query('SELECT estado FROM nh_viajes WHERE id=:id', { replacements: { id: vz.id }, type: db.QueryTypes.SELECT }))[0].estado === 'confirmado');
+      ok('una tarjeta se usa una sola vez', (await req('POST', `/dalia/propuestas/${pid}/confirmar`, { cookie: capA, body: {} })).status === 404);
+      const act = await db.query("SELECT detail FROM nh_activity WHERE tenant_id=:t AND action IN ('viajes_confirmados','dalia_orden') ORDER BY id DESC LIMIT 3", { replacements: { t: A }, type: db.QueryTypes.SELECT });
+      ok('la bitácora dice «vía Dalia»', act.some((x) => /vía Dalia/.test(x.detail || '')));
+      ok('la contadora no da órdenes (herramienta)', !!(await DL._ejecutar('proponer_gasto', { concepto: 'x', total: 10, proveedor: 'X' }, cx('contador', meCon.id))).error);
+      const gCon = await deps.guardarPropuesta(A, meCon.id, { tipo: 'gasto', titulo: 't', pasos: [{ method: 'POST', path: '/gastos', body: { fecha: fz, proveedor: 'X', total: 10 } }] });
+      ok('la contadora tampoco confirma una tarjeta suya (solo lectura)', (await req('POST', `/dalia/propuestas/${gCon.id}/confirmar`, { cookie: conA, body: {} })).status === 403);
+      ok('una propuesta con un paso prohibido no se guarda', (await deps.guardarPropuesta(A, meCap.id, { tipo: 'x', pasos: [{ method: 'DELETE', path: '/viajes/1' }] })).error === 'propuesta_invalida');
+      const gExp = await deps.guardarPropuesta(A, meCap.id, { tipo: 'gasto', titulo: 't', pasos: [{ method: 'POST', path: '/gastos', body: { fecha: fz, proveedor: 'X', total: 10 } }] });
+      await db.query("UPDATE nh_dalia_propuestas SET expires_at=NOW() - INTERVAL '1 minute' WHERE id=:id", { replacements: { id: gExp.id } });
+      ok('una tarjeta caducada no se confirma', (await req('POST', `/dalia/propuestas/${gExp.id}/confirmar`, { cookie: capA, body: {} })).status === 404);
+      const cGas = cx('capturista', meCap.id);
+      const pg = await DL._ejecutar('proponer_gasto', { concepto: 'Caseta SIT', total: 350, camion: '01', caja_chica: true, fecha: fz }, cGas);
+      ok('gasto de caja chica: se resuelve «01» al camión propio', pg.propuesta_lista && cGas.propuestas[0].lineas.some((l) => l.includes(t1.unidad)));
+      const cg = await req('POST', `/dalia/propuestas/${cGas.propuestas[0].id}/confirmar`, { cookie: capA, body: {} });
+      const gz = (await db.query("SELECT total, pago, truck_id, estado FROM nh_gastos WHERE tenant_id=:t AND concepto='Caseta SIT'", { replacements: { t: A }, type: db.QueryTypes.SELECT }))[0];
+      ok('confirmado: el gasto existe con caja chica, en su camión y pagado', cg.status === 200 && gz && near(gz.total, 350) && gz.pago === 'caja_chica' && gz.truck_id === t1.id && gz.estado === 'pagado');
+      ok('caja chica sin destino: pregunta, no propone', !!(await DL._ejecutar('proponer_gasto', { concepto: 'x', total: 10, caja_chica: true }, cx('capturista', meCap.id))).necesito_saber);
+      const cEst = cx('capturista', meCap.id);
+      const pe = await DL._ejecutar('proponer_estimacion', { obra: 'Obra SIT', fecha: fz }, cEst);
+      ok('estimación: la propuesta no trae importe dictado (lo calcula la ruta)', pe.propuesta_lista && !('subtotal' in cEst.propuestas[0]) && JSON.stringify((await db.query('SELECT pasos FROM nh_dalia_propuestas WHERE id=:id', { replacements: { id: cEst.propuestas[0].id }, type: db.QueryTypes.SELECT }))[0].pasos).indexOf('subtotal') < 0);
+      // Foto: el armado del viaje es puro (sin modelo). Boleta de otro transportista con tara manual, como el vale 42223.
+      const bol = require('./src/docs').cleanOcr({ vale_no: '42223', folio: '33257', fecha: '05/11/2026', placas: 'RM1910B', transportista: 'HTR', peso_neto: '4780 kg', peso_tara: '3700 kg TARA MANUAL', destino: 'San Nicolas' });
+      const vp = ORD.viajeDesdeLectura({ boleta: bol, remision: null, sug: { truck_id: null, obra_id: null }, sugRem: null, hoy: fz, files: { boleta: 1 },
+        cat: { trucks: [{ id: t1.id, unidad: t1.unidad, placas: 'AAA111', empresa: 'NeoHaul', active: true }], obras: [{ id: obra.id, nombre: 'Obra SIT', active: true }], tarifas: [{ id: tar22.id, nombre: 'Internos SIT', unidad: 'tonelada', precio: 22, active: true }] } });
+      ok('foto de otro transportista: la tarjeta lo avisa antes de confirmar', vp.alertas.some((a) => /otro transportista/.test(a)) && vp.alertas.some((a) => /MANUAL/.test(a)) && vp.alertas.some((a) => /RM1910B/.test(a)));
+      ok('foto: lo que falta va en opciones y el importe no viene en el cuerpo', vp.opciones && vp.opciones.obra_id && vp.faltan.includes('obra') && !('importe' in vp.pasos[0].body) && !('precio_unitario' in vp.pasos[0].body));
+      vp.pasos[0].body.ticket_file_id = null; vp.pasos[0].body.fecha = fz;
+      const gv = await deps.guardarPropuesta(A, meCap.id, vp);
+      ok('elegir una obra que no estaba en las opciones = 400', (await req('POST', `/dalia/propuestas/${gv.id}/confirmar`, { cookie: capA, body: { elecciones: { obra_id: obraB.id } } })).json.error === 'eleccion_invalida');
+      ok('sin escoger la tarifa que faltó = 400 (y la tarjeta sigue viva)', (await req('POST', `/dalia/propuestas/${gv.id}/confirmar`, { cookie: capA, body: { elecciones: { obra_id: obra.id } } })).json.error === 'falta_eleccion');
+      const vok = await req('POST', `/dalia/propuestas/${gv.id}/confirmar`, { cookie: capA, body: { elecciones: { obra_id: obra.id, tarifa_id: tar22.id } } });
+      const vnew = (await db.query("SELECT cantidad, importe, estado FROM nh_viajes WHERE tenant_id=:t AND vale_no='42223'", { replacements: { t: A }, type: db.QueryTypes.SELECT }))[0];
+      ok('viaje desde la foto: 4.78 t por la tarifa, capturado sin confirmar', vok.status === 200 && vnew && near(vnew.cantidad, 4.78) && near(vnew.importe, 105.16) && vnew.estado === 'capturado', JSON.stringify(vok.json) + ' ' + JSON.stringify(vnew));
+      ok('foto sin archivo = 400', (await req('POST', '/dalia/foto', { cookie: capA, raw: multipart({}, 'otro', { name: 'a.txt', type: 'text/plain', data: Buffer.from('x') }) })).status === 400);
+      const rd = await req('GET', '/dalia/resumen', { cookie: conA });
+      ok('resumen del día: lo lee el contador y trae renglones', rd.status === 200 && Array.isArray(rd.json.lineas) && typeof rd.json.texto === 'string');
+      ok('resumen del día: B no ve lo de A', !((await req('GET', '/dalia/resumen', { cookie: dirB })).json.lineas || []).some((l) => /Obra SIT/.test(l.texto)));
+      const rep = await req('POST', '/reportes', { cookie: conA, body: { plantilla: 'relacion_viajes', desde: fz, hasta: fz } });
+      const [vsum] = await db.query('SELECT COUNT(*)::int AS n, SUM(importe) AS s FROM nh_viajes WHERE tenant_id=:t AND fecha=:f', { replacements: { t: A, f: fz }, type: db.QueryTypes.SELECT });
+      ok('reporte: el contador lo arma y las cifras salen de los viajes', rep.status === 201 && rep.json.totales.viajes === vsum.n && vsum.n === 2 && near(rep.json.totales.importe, vsum.s) && near(vsum.s, 325.16));
+      ok('reporte: B no lo abre', (await req('GET', '/reportes/' + rep.json.id, { cookie: dirB })).status === 404);
+      ok('reporte: plantilla desconocida = 400', (await req('POST', '/reportes', { cookie: capA, body: { plantilla: 'hackeo' } })).status === 400);
+      ok('reporte: obra de otra empresa = 404', (await req('POST', '/reportes', { cookie: capA, body: { plantilla: 'relacion_viajes', obra_id: obraB.id } })).status === 404);
+      const cRep = cx('director', meDir.id); cRep.reportes = [];
+      const dr = await DL._ejecutar('armar_reporte', { plantilla: 'relacion_viajes', desde: fz, hasta: '2031-03-11' }, cRep);
+      ok('Dalia arma un reporte y queda en Mis reportes', dr.reporte_guardado && cRep.reportes.length === 1 && ((await req('GET', '/reportes', { cookie: dirA })).json || []).some((x) => x.id === dr.reporte_guardado && x.via === 'dalia'));
+      // Con el modelo (falso): una orden devuelve la tarjeta en "actions", no la ejecuta.
+      const fk = (turnos) => { let i = 0; return { messages: { create: async () => turnos[Math.min(i++, turnos.length - 1)] } }; };
+      DL._setClient(fk([{ content: [{ type: 'tool_use', id: 'o1', name: 'proponer_gasto', input: { concepto: 'Talacha SIT', total: 180, proveedor: 'Llantera SIT', fecha: fz } }] }, { content: [{ type: 'text', text: 'Te preparé el gasto de la talacha. Toca Confirmar.' }] }]));
+      const rr = await DL.responder([{ role: 'user', content: 'anota 180 de talacha con Llantera SIT' }], { tenant: A, rol: 'capturista', userId: meCap.id, D: deps });
+      DL._setClient(null);
+      const nG = (await db.query("SELECT COUNT(*)::int AS n FROM nh_gastos WHERE tenant_id=:t AND concepto='Talacha SIT'", { replacements: { t: A }, type: db.QueryTypes.SELECT }))[0].n;
+      ok('con modelo: la orden regresa una tarjeta y NO crea el gasto', rr.composed_by === 'model' && rr.propuestas.length === 1 && nG === 0);
+      const chatA = await req('POST', '/dalia/chat', { cookie: capA, body: { messages: [{ role: 'user', content: 'buenos días' }] } });
+      ok('el chat responde con actions (sin modelo: vacío) y el resumen fijo del día', chatA.status === 200 && Array.isArray(chatA.json.actions) && chatA.json.composed_by === 'heuristic');
+      ok('el manual explica la foto a Dalia y los reportes', Object.keys(require('./src/manual').buscar('foto a dalia')).includes('dalia_foto') && Object.keys(require('./src/manual').buscar('reportes')).includes('reportes'));
+    }
   } catch (e) {
     ok('sin excepciones', false, e && (e.stack || e.message));
   } finally {
     for (const t of tenants) {
-      for (const tb of ['nh_caja_chica', 'nh_pps_semana', 'nh_nomina_comp', 'nh_plantas', 'nh_diesel_cargas', 'nh_activity', 'nh_taller', 'nh_nomina', 'nh_gasto_reparto', 'nh_gastos', 'nh_facturas', 'nh_estimaciones', 'nh_viajes', 'nh_files', 'nh_asignaciones', 'nh_pedidos', 'nh_tarifas', 'nh_obras', 'nh_clients', 'nh_drivers', 'nh_trucks', 'nh_users']) {
+      for (const tb of ['nh_dalia_propuestas', 'nh_reportes', 'nh_caja_chica', 'nh_pps_semana', 'nh_nomina_comp', 'nh_plantas', 'nh_diesel_cargas', 'nh_activity', 'nh_taller', 'nh_nomina', 'nh_gasto_reparto', 'nh_gastos', 'nh_facturas', 'nh_estimaciones', 'nh_viajes', 'nh_files', 'nh_asignaciones', 'nh_pedidos', 'nh_tarifas', 'nh_obras', 'nh_clients', 'nh_drivers', 'nh_trucks', 'nh_users']) {
         await db.query(`DELETE FROM ${tb} WHERE tenant_id=:t`, { replacements: { t } }).catch(() => {});
       }
       await db.query('DELETE FROM nh_tenants WHERE id=:t', { replacements: { t } }).catch(() => {});

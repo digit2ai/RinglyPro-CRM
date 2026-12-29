@@ -29,6 +29,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const http = require('http');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
@@ -72,7 +73,8 @@ const moneyIn = (v) => { const n = num(v); return n == null || n < 0 || n > 1e9 
 const hoyMx = () => new Date(Date.now() - 6 * 3600 * 1000).toISOString().slice(0, 10); // Monterrey, UTC-6
 function audit(req, action, detail) {
   exec('INSERT INTO nh_activity (tenant_id,user_id,user_email,action,detail) VALUES (:t,:u,:e,:a,:d)',
-    { t: req.tenant, u: req.user ? req.user.id : null, e: req.user ? req.user.email : null, a: action, d: str(detail, 500) || null })
+    { t: req.tenant, u: req.user ? req.user.id : null, e: req.user ? req.user.email : null, a: action,
+      d: str((detail == null ? '' : String(detail)) + (req.get && req.get('X-NeoHaul-Via') === 'dalia' ? ' (vía Dalia)' : ''), 500) || null })
     .catch((e) => console.error('[neohaul] audit:', e.message));
 }
 function tempPassword() {
@@ -289,7 +291,7 @@ const canEdit = (req) => ['owner', 'soporte', 'director', 'administrador', 'capt
 const canAdmin = (req) => ['owner', 'soporte', 'director', 'administrador'].includes(req.user.role); // tarifas y parámetros
 const canUsers = (req) => ['owner', 'soporte', 'director'].includes(req.user.role); // cuentas de usuario
 // Preguntar a Dalia es leer: el contador (solo lectura) también puede.
-api.use((req, res, next) => (['GET', 'HEAD'].includes(req.method) || canEdit(req) || req.path === '/dalia/chat' ? next() : res.status(403).json({ error: 'read_only' })));
+api.use((req, res, next) => (['GET', 'HEAD'].includes(req.method) || canEdit(req) || req.path === '/dalia/chat' || req.path === '/reportes' ? next() : res.status(403).json({ error: 'read_only' })));
 const adminOnly = (req, res, next) => (canAdmin(req) ? next() : res.status(404).json({ error: 'not_found' }));
 const usersOnly = (req, res, next) => (canUsers(req) ? next() : res.status(404).json({ error: 'not_found' }));
 // El administrador agrega y modifica, pero no borra: ningún DELETE, ni cancelar una factura, ni desactivar una cuenta.
@@ -1880,15 +1882,263 @@ api.post('/drivers/importar', async (req, res) => {
 
 /* ── Dalia: preguntas sobre la operación (solo lectura, mismos cálculos que el tablero) ── */
 const dalia = require('./dalia');
-const daliaDeps = () => ({ hoyMx, sel, M, A, tableroDe, saludDe, nominaCfg: nominaCfgDe, diasCredito: DIAS_CREDITO, lectorConModelo: () => llm.aiEnabled(), iniSem, decisionDe, antiguedadDe, resultadoObrasDe });
+const ORD = require('./ordenes');
+
+/* ── resumen del día: lo que falta hoy, por rol. Reglas fijas, sin modelo: lo usan el tablero y Dalia. ── */
+async function resumenDelDia(tenant, rol) {
+  const hoy = hoyMx(), ayer = M.sumarDias(hoy, -1), t = { t: tenant, h: hoy, a: ayer, d14: M.sumarDias(hoy, -14) };
+  const one1 = async (sql) => (await one(sql, t)) || {};
+  const sinConfAyer = await one1("SELECT COUNT(*)::int AS n, COALESCE(SUM(importe),0) AS s FROM nh_viajes WHERE tenant_id=:t AND estado='capturado' AND fecha<=:a");
+  const conAlerta = await one1("SELECT COUNT(*)::int AS n FROM nh_viajes WHERE tenant_id=:t AND fecha>=:d14 AND estimacion_id IS NULL AND alertas IS NOT NULL AND jsonb_array_length(alertas)>0");
+  const sinRem = await one1("SELECT COUNT(*)::int AS n FROM nh_viajes WHERE tenant_id=:t AND fecha>=:d14 AND remision_no IS NULL AND remision_file_id IS NULL");
+  const porEstimar = await sel(`SELECT o.nombre AS obra, COUNT(*)::int AS n, SUM(v.importe) AS s FROM nh_viajes v JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id
+    WHERE v.tenant_id=:t AND v.estado='confirmado' AND v.estimacion_id IS NULL AND v.fecha < :h GROUP BY o.nombre ORDER BY 3 DESC LIMIT 5`, t);
+  const borr = await one1("SELECT COUNT(*) FILTER (WHERE estado='borrador')::int AS borrador, COUNT(*) FILTER (WHERE estado='enviada')::int AS enviada FROM nh_estimaciones WHERE tenant_id=:t");
+  const aprobSinReq = await one1(`SELECT COUNT(*)::int AS n FROM nh_estimaciones e WHERE e.tenant_id=:t AND e.estado='aprobada'
+    AND NOT EXISTS (SELECT 1 FROM nh_facturas f WHERE f.estimacion_id=e.id AND f.tenant_id=e.tenant_id AND f.estado<>'cancelada')`);
+  const req1 = await one1("SELECT COUNT(*)::int AS n, COALESCE(SUM(total),0) AS s, MIN(fecha_requisicion) AS vieja FROM nh_facturas WHERE tenant_id=:t AND estado='requisicion'");
+  const pedHoy = await one1(`SELECT COUNT(*)::int AS n, COALESCE(SUM(p.camiones - (SELECT COUNT(*) FROM nh_asignaciones a WHERE a.tenant_id=p.tenant_id AND a.pedido_id=p.id)),0)::int AS faltan
+    FROM nh_pedidos p WHERE p.tenant_id=:t AND p.fecha BETWEEN :h AND (CAST(:h AS DATE) + 1) AND p.estado='abierto'`);
+  const tab = await tableroDe(tenant, hoy);
+  const dow = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'][(new Date(hoy + 'T00:00:00Z').getUTCDay() + 6) % 7];
+  const admin = ['owner', 'soporte', 'director', 'administrador'].includes(rol), lineas = [];
+  const add = (nivel, texto, enlace) => lineas.push({ nivel, texto, enlace });
+  if (pedHoy.n && pedHoy.faltan > 0) add('atencion', `Hay ${pedHoy.n} ${pedHoy.n === 1 ? 'pedido abierto' : 'pedidos abiertos'} para hoy o mañana con ${pedHoy.faltan} ${pedHoy.faltan === 1 ? 'camión' : 'camiones'} por asignar.`, 'pedidos');
+  if (sinConfAyer.n) add('atencion', `${sinConfAyer.n} ${sinConfAyer.n === 1 ? 'viaje' : 'viajes'} hasta ayer sin confirmar (${M.pesos(sinConfAyer.s)} antes de IVA).`, 'viajes');
+  if (conAlerta.n) add('atencion', `${conAlerta.n} ${conAlerta.n === 1 ? 'viaje tiene' : 'viajes tienen'} la boleta, la remisión o la captura que no cuadran (últimos 14 días).`, 'viajes');
+  if (sinRem.n) add('info', `${sinRem.n} ${sinRem.n === 1 ? 'viaje' : 'viajes'} de los últimos 14 días sin remisión.`, 'viajes');
+  porEstimar.forEach((x) => add('info', `${x.obra}: ${x.n} ${x.n === 1 ? 'viaje confirmado' : 'viajes confirmados'} sin estimar (${M.pesos(x.s)}).`, 'estimaciones'));
+  if (borr.borrador) add('info', `${borr.borrador} ${borr.borrador === 1 ? 'estimación en borrador' : 'estimaciones en borrador'} sin mandar al ingeniero.`, 'estimaciones');
+  if (borr.enviada) add('info', `${borr.enviada} ${borr.enviada === 1 ? 'estimación enviada espera' : 'estimaciones enviadas esperan'} la aprobación de HTR.`, 'estimaciones');
+  if (aprobSinReq.n) add('atencion', `${aprobSinReq.n} ${aprobSinReq.n === 1 ? 'estimación aprobada' : 'estimaciones aprobadas'} sin requisición.`, 'estimaciones');
+  if (req1.n) add('atencion', `${req1.n} ${req1.n === 1 ? 'requisición' : 'requisiciones'} sin folio de CFDI (${M.pesos(req1.s)}), la más vieja del ${String(req1.vieja).slice(0, 10)}.`, 'facturas');
+  if (admin) (tab.agenda || []).filter((x) => !x.listo && x.fecha <= hoy).forEach((x) => add(x.fecha < hoy ? 'atencion' : 'info', `${x.dia === dow ? 'Hoy' : 'Pendiente del ' + x.dia}: ${x.tarea} (${x.detalle}).`, x.enlace));
+  const saludo = { lunes: 'Buen inicio de semana', viernes: 'Buen viernes' }[dow] || 'Buenos días';
+  return { hoy, dia: dow, semana: tab.numero ? 'S' + tab.numero : null, saludo, lineas,
+    texto: lineas.length ? `${saludo}. ${lineas.slice(0, 6).map((l) => l.texto).join(' ')}` : `${saludo}. No hay nada pendiente urgente.` };
+}
+
+/* ── reportes con datos de la empresa: plantillas fijas, cada cifra la calcula el sistema ── */
+const PLANTILLAS = {
+  relacion_viajes: { titulo: 'Relación de viajes por obra', params: ['desde', 'hasta', 'obra'] },
+  viajes_sin_remision: { titulo: 'Viajes sin remisión', params: ['desde', 'hasta', 'obra'] },
+  viajes_con_alertas: { titulo: 'Viajes con boleta y remisión que no cuadran', params: ['desde', 'hasta', 'obra'] },
+  pagos_semana: { titulo: 'Pagos de la semana por proveedor', params: ['semana'] },
+  resultado_camion: { titulo: 'Resultado por camión propio', params: ['semana'] },
+  resultado_obra: { titulo: 'Resultado por obra', params: ['desde', 'hasta'] },
+  antiguedad_proveedores: { titulo: 'Antigüedad de lo que se debe, por proveedor', params: [] },
+  requisiciones_sin_folio: { titulo: 'Requisiciones sin folio de CFDI', params: [] }
+};
+async function reporteDe(tenant, plantilla, p) {
+  const P = PLANTILLAS[plantilla];
+  if (!P) return { error: 'plantilla_desconocida' };
+  const hoy = hoyMx();
+  let desde = date(p.desde), hasta = date(p.hasta);
+  if (P.params.includes('desde')) {
+    if (!desde && !hasta) { desde = await iniSem(tenant, hoy); hasta = M.sumarDias(desde, 6); }
+    desde = desde || M.sumarDias(hasta, -6); hasta = hasta || M.sumarDias(desde, 6);
+    if (hasta < desde || A.diffDays(desde, hasta) > 400) return { error: 'rango_invalido' };
+  }
+  const obraId = intId(p.obra_id);
+  if (obraId && !(await own('nh_obras', obraId, tenant))) return { error: 'obra_not_found' };
+  const obraW = obraId ? ' AND v.obra_id=:o' : '';
+  const r = { t: tenant, d: desde, h: hasta, o: obraId };
+  const out = { plantilla, titulo: P.titulo, params: {}, columnas: [], filas: [], totales: {}, notas: [] };
+  if (desde) Object.assign(out.params, { desde, hasta });
+  const n = (v) => (v == null ? null : Number(v));
+  const viajeCols = [['obra', 'Obra'], ['fecha', 'Fecha', 'fecha'], ['camion', 'Camión'], ['chofer', 'Chofer'], ['ticket_no', 'Boleta'], ['vale_no', 'Vale'], ['remision_no', 'Remisión'],
+    ['cantidad', 'Cantidad', 'num'], ['unidad', 'Unidad'], ['precio_unitario', 'Precio', 'pesos'], ['importe', 'Importe', 'pesos'], ['estado', 'Estado']];
+  const viajes = async (extra) => (await sel(`${VIAJE_SQL} WHERE v.tenant_id=:t AND v.fecha BETWEEN :d AND :h${obraW}${extra || ''} ORDER BY o.nombre, v.fecha, v.id LIMIT 3000`, r))
+    .map((v) => ({ obra: v.obra, fecha: String(v.fecha).slice(0, 10), camion: v.camion, chofer: v.chofer, ticket_no: v.ticket_no, vale_no: v.vale_no, remision_no: v.remision_no,
+      cantidad: n(v.cantidad), unidad: v.unidad, precio_unitario: n(v.precio_unitario), importe: n(v.importe), estado: v.estado,
+      alertas: Array.isArray(v.alertas) ? v.alertas.map((a) => a.texto || a.codigo).join(' · ') : null }));
+  const totViajes = (fs) => { out.totales = { viajes: fs.length, importe: M.sum(fs.map((x) => x.importe)) }; };
+  if (plantilla === 'relacion_viajes' || plantilla === 'viajes_sin_remision' || plantilla === 'viajes_con_alertas') {
+    const extra = plantilla === 'viajes_sin_remision' ? ' AND v.remision_no IS NULL AND v.remision_file_id IS NULL'
+      : plantilla === 'viajes_con_alertas' ? ' AND v.alertas IS NOT NULL AND jsonb_array_length(v.alertas)>0' : '';
+    out.filas = await viajes(extra);
+    out.columnas = plantilla === 'viajes_con_alertas' ? viajeCols.filter((c) => !['precio_unitario', 'estado'].includes(c[0])).concat([['alertas', 'Qué no cuadra']]) : viajeCols;
+    totViajes(out.filas);
+    if (plantilla === 'relacion_viajes') {
+      const g = {}; out.filas.forEach((x) => { const k = x.obra; g[k] = g[k] || { obra: k, viajes: 0, importe: 0 }; g[k].viajes++; g[k].importe = M.sum([g[k].importe, x.importe]); });
+      out.grupos = Object.values(g);
+      out.notas.push('Importe antes de IVA: cantidad por el precio de la tarifa guardado al capturar el viaje.');
+    }
+    if (out.filas.length === 3000) out.notas.push('Se muestran los primeros 3,000 viajes; acorta el periodo para ver el resto.');
+  } else if (plantilla === 'pagos_semana') {
+    const sem = await iniSem(tenant, date(p.semana) || hoy);
+    out.params = { semana: sem, hasta: M.sumarDias(sem, 6) }; out.titulo += ` S${M.numeroSemana(sem)}`;
+    const gs = await sel(`SELECT g.proveedor, g.folio, g.categoria, g.fecha, g.saldo, g.monto_propuesto, k.unidad AS camion, o.nombre AS obra FROM nh_gastos g
+      LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id
+      WHERE g.tenant_id=:t AND g.estado='programado' AND g.semana_pago=:s ORDER BY g.proveedor, g.fecha`, { t: tenant, s: sem });
+    out.columnas = [['proveedor', 'Proveedor'], ['folio', 'Folio'], ['fecha', 'Fecha', 'fecha'], ['categoria', 'Categoría'], ['camion', 'Camión'], ['obra', 'Obra'], ['saldo', 'Saldo', 'pesos'], ['monto_propuesto', 'A pagar', 'pesos']];
+    out.filas = gs.map((g) => ({ ...g, fecha: String(g.fecha).slice(0, 10), saldo: n(g.saldo), monto_propuesto: n(g.monto_propuesto) }));
+    const pr = {}; out.filas.forEach((x) => { pr[x.proveedor] = M.sum([pr[x.proveedor] || 0, x.monto_propuesto]); });
+    out.grupos = Object.entries(pr).map(([proveedor, monto]) => ({ proveedor, monto }));
+    out.totales = { facturas: out.filas.length, a_pagar: M.sum(out.filas.map((x) => x.monto_propuesto)) };
+    const dp = await one('SELECT disponible FROM nh_pps_semana WHERE tenant_id=:t AND semana=:s', { t: tenant, s: sem });
+    if (dp && dp.disponible != null) { out.totales.saldo_en_banco = Number(dp.disponible); out.totales.remanente = M.fromCents(M.toCents(dp.disponible) - M.toCents(out.totales.a_pagar)); }
+    else out.notas.push('Falta capturar el saldo en banco de esa semana (Decisión del jueves).');
+  } else if (plantilla === 'resultado_camion') {
+    const tb = await tableroDe(tenant, date(p.semana) || hoy);
+    out.params = { semana: tb.desde, hasta: tb.hasta }; out.titulo += ` S${tb.numero}`;
+    out.columnas = [['camion', 'Camión'], ['viajes', 'Viajes', 'num'], ['ingresos', 'Ingresos', 'pesos'], ['diesel', 'Diésel', 'pesos'], ['litros', 'Litros', 'num'], ['costos', 'Costos', 'pesos'], ['resultado', 'Resultado', 'pesos']];
+    out.filas = tb.camiones.map((c) => ({ camion: c.unidad, viajes: c.viajes, ingresos: n(c.ingresos), diesel: n(c.diesel), litros: n(c.litros), costos: n(c.costos), resultado: c.sin_costos ? null : n(c.margen) }));
+    out.totales = { ingresos: M.sum(out.filas.map((x) => x.ingresos)), costos: M.sum(out.filas.map((x) => x.costos)) };
+    out.notas = tb.notas.concat(['Un camión sin costos capturados no muestra resultado.']);
+  } else if (plantilla === 'resultado_obra') {
+    const ro = await resultadoObrasDe(tenant, desde, hasta);
+    out.columnas = [['obra', 'Obra'], ['viajes', 'Viajes', 'num'], ['ingresos', 'Ingresos', 'pesos'], ['directos', 'Gastos directos', 'pesos'], ['resultado', 'Resultado', 'pesos']];
+    out.filas = ro.filas.map((f) => ({ obra: f.obra, viajes: f.viajes, ingresos: f.ingresos, directos: f.directos, resultado: f.resultado }));
+    out.totales = ro.total; out.notas.push(ro.nota);
+  } else if (plantilla === 'antiguedad_proveedores') {
+    const an = await antiguedadDe(tenant);
+    out.columnas = [['proveedor', 'Proveedor'], ['d0_30', '0-30 días', 'pesos'], ['d31_60', '31-60', 'pesos'], ['d61_90', '61-90', 'pesos'], ['d90_mas', 'Más de 90', 'pesos'], ['total', 'Total', 'pesos']];
+    out.filas = an.proveedores.map((x) => ({ proveedor: x.proveedor || x.nombre, d0_30: x.d0_30, d31_60: x.d31_60, d61_90: x.d61_90, d90_mas: x.d90_mas, total: x.total }));
+    out.totales = { total: an.total }; out.params = { al: an.hoy };
+  } else if (plantilla === 'requisiciones_sin_folio') {
+    const fs = await sel(`SELECT f.id, c.nombre AS cliente, o.nombre AS obra, f.concepto, f.subtotal, f.iva, f.retencion, f.total, f.fecha_requisicion FROM nh_facturas f
+      JOIN nh_clients c ON c.id=f.client_id AND c.tenant_id=f.tenant_id LEFT JOIN nh_obras o ON o.id=f.obra_id AND o.tenant_id=f.tenant_id
+      WHERE f.tenant_id=:t AND f.estado='requisicion' ORDER BY f.fecha_requisicion`, { t: tenant });
+    out.columnas = [['fecha_requisicion', 'Requisición', 'fecha'], ['dias', 'Días', 'num'], ['cliente', 'Cliente'], ['obra', 'Obra'], ['concepto', 'Concepto'], ['subtotal', 'Subtotal', 'pesos'], ['iva', 'IVA', 'pesos'], ['retencion', 'Retención', 'pesos'], ['total', 'Total', 'pesos']];
+    out.filas = fs.map((f) => ({ ...f, fecha_requisicion: String(f.fecha_requisicion).slice(0, 10), dias: A.diffDays(String(f.fecha_requisicion).slice(0, 10), hoy), subtotal: n(f.subtotal), iva: n(f.iva), retencion: n(f.retencion), total: n(f.total) }));
+    out.totales = { requisiciones: out.filas.length, total: M.sum(out.filas.map((x) => x.total)) };
+    out.notas.push('NeoHaul no timbra: estas requisiciones esperan el folio del CFDI del sistema de facturación.');
+  }
+  if (obraId) { const o = await own('nh_obras', obraId, tenant); out.params.obra = o.nombre; out.titulo += ' · ' + o.nombre; }
+  if (out.params.desde) out.titulo += ` · ${out.params.desde.split('-').reverse().join('/')} al ${out.params.hasta.split('-').reverse().join('/')}`;
+  out.columnas = out.columnas.map(([k, l, tipo]) => ({ k, l, tipo: tipo || 'texto' }));
+  return out;
+}
+async function guardarReporte(tenant, userId, plantilla, p, via) {
+  const rep = await reporteDe(tenant, plantilla, p || {});
+  if (rep.error) return rep;
+  const [r] = await exec('INSERT INTO nh_reportes (tenant_id,user_id,plantilla,titulo,params,datos,via) VALUES (:t,:u,:p,:ti,:pa,:d,:v) RETURNING id, created_at',
+    { t: tenant, u: userId || null, p: plantilla, ti: str(rep.titulo, 300), pa: JSON.stringify(rep.params), d: JSON.stringify(rep), v: via === 'dalia' ? 'dalia' : 'pantalla' });
+  return { id: r[0].id, created_at: r[0].created_at, ...rep };
+}
+api.get('/reportes/plantillas', (req, res) => res.json(Object.entries(PLANTILLAS).map(([id, p]) => ({ id, ...p }))));
+api.get('/reportes', async (req, res) => {
+  res.json(await sel('SELECT id, plantilla, titulo, params, via, created_at, user_id FROM nh_reportes WHERE tenant_id=:t ORDER BY id DESC LIMIT 100', { t: req.tenant }));
+});
+api.post('/reportes', async (req, res) => {
+  const b = req.body || {};
+  const k = 'rep|' + req.user.id;
+  if (tooMany(k, 60)) return res.status(429).json({ error: 'too_many' });
+  noteAttempt(k);
+  const r = await guardarReporte(req.tenant, req.user.id, String(b.plantilla || ''), b, 'pantalla');
+  if (r.error) return res.status(r.error === 'obra_not_found' ? 404 : 400).json(r);
+  audit(req, 'reporte', `${r.id} ${b.plantilla}`);
+  res.status(201).json(r);
+});
+api.get('/reportes/:id', async (req, res) => {
+  const id = intId(req.params.id), r = id && (await one('SELECT id, datos, via, created_at FROM nh_reportes WHERE id=:id AND tenant_id=:t', { id, t: req.tenant }));
+  if (!r) return res.status(404).json({ error: 'not_found' });
+  res.json({ id: r.id, via: r.via, created_at: r.created_at, ...r.datos });
+});
+
+/* ── propuestas de Dalia: guardar, confirmar (con la sesión de la persona), cancelar ── */
+const PROP_MIN = 10;
+async function guardarPropuesta(tenant, userId, p) {
+  if (!p || !Array.isArray(p.pasos) || !p.pasos.length || p.pasos.length > 30 || !p.pasos.every(ORD.pasoPermitido)) return { error: 'propuesta_invalida' };
+  const id = crypto.randomBytes(16).toString('hex');
+  await exec(`INSERT INTO nh_dalia_propuestas (id,tenant_id,user_id,tipo,titulo,detalle,pasos,opciones,expires_at) VALUES (:id,:t,:u,:ti,:tt,:d,:pa,:op, NOW() + INTERVAL '${PROP_MIN} minutes')`,
+    { id, t: tenant, u: userId, ti: str(p.tipo, 40), tt: str(p.titulo, 300), d: JSON.stringify({ lineas: p.lineas || [], alertas: p.alertas || [], enlace: p.enlace || null, despues: p.despues || null, cantidades: p.cantidades || null, faltan: p.faltan || [] }),
+      pa: JSON.stringify(p.pasos), op: p.opciones ? JSON.stringify(p.opciones) : null });
+  return { id, expira_en_minutos: PROP_MIN };
+}
+/** Llama la ruta de la pantalla en este mismo servidor, con la cookie de la persona: mismos permisos y validaciones. */
+function llamarRuta(req, paso) {
+  return new Promise((resolve) => {
+    const data = JSON.stringify(paso.body || {});
+    const r = http.request({ host: '127.0.0.1', port: req.socket.localPort, path: req.baseUrl + paso.path, method: paso.method,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), Cookie: req.headers.cookie || '', 'X-NeoHaul': '1', 'X-NeoHaul-Via': 'dalia' } }, (res) => {
+      const ch = []; res.on('data', (c) => ch.push(c));
+      res.on('end', () => { let j = null; try { j = JSON.parse(Buffer.concat(ch).toString()); } catch (_) {} resolve({ status: res.statusCode, json: j }); });
+    });
+    r.setTimeout(30000, () => r.destroy(new Error('timeout')));
+    r.on('error', (e) => resolve({ status: 0, json: { error: 'no_se_pudo_ejecutar', detalle: String(e.message || e).slice(0, 80) } }));
+    r.write(data); r.end();
+  });
+}
+api.post('/dalia/propuestas/:id/confirmar', async (req, res) => {
+  const id = /^[a-f0-9]{32}$/.test(req.params.id) ? req.params.id : null;
+  const libre = id && (await one('SELECT * FROM nh_dalia_propuestas WHERE id=:id AND tenant_id=:t AND user_id=:u AND usado_at IS NULL AND expires_at > NOW()', { id, t: req.tenant, u: req.user.id }));
+  if (!libre) return res.status(404).json({ error: 'propuesta_no_disponible' });
+  // Lo que faltó en la lectura se escoge SOLO entre las opciones guardadas con la propuesta. Se valida ANTES de tomarla.
+  const pasos = libre.pasos, op = libre.opciones || {}, el = (req.body && req.body.elecciones) || {}, det = libre.detalle || {};
+  for (const [k, lista] of Object.entries(op)) {
+    if (el[k] == null || el[k] === '') continue;
+    const v = intId(el[k]);
+    if (!v || !lista.some((x) => x.id === v)) return res.status(400).json({ error: 'eleccion_invalida', campo: k });
+    pasos[0].body[k] = v;
+    if (k === 'tarifa_id' && det.cantidades) { const t = lista.find((x) => x.id === v); pasos[0].body.cantidad = det.cantidades[t.unidad]; }
+  }
+  const sinEscoger = (det.faltan || []).filter((k) => !pasos[0].body[k + '_id']);
+  if (sinEscoger.length) return res.status(400).json({ error: 'falta_eleccion', faltan: sinEscoger });
+  if (libre.tipo === 'viaje' && pasos[0].body.cantidad == null) return res.status(400).json({ error: 'falta_cantidad' });
+  // Se toma UNA vez, de esta persona y esta empresa, sin caducar. Lo que mande la página no cambia los pasos.
+  const [rows] = await exec(`UPDATE nh_dalia_propuestas SET usado_at=NOW(), estado='confirmada' WHERE id=:id AND tenant_id=:t AND user_id=:u AND usado_at IS NULL AND expires_at > NOW() RETURNING id, tipo`,
+    { id, t: req.tenant, u: req.user.id });
+  const p = rows[0];
+  if (!p) return res.status(404).json({ error: 'propuesta_no_disponible' });
+  if (!pasos.every(ORD.pasoPermitido)) return res.status(400).json({ error: 'propuesta_invalida' });
+  const resultados = [];
+  for (const paso of pasos) {
+    const r = await llamarRuta(req, paso);
+    resultados.push({ status: r.status, ok: r.status >= 200 && r.status < 300, error: r.json && r.json.error });
+    if (!(r.status >= 200 && r.status < 300)) break;
+  }
+  const hechos = resultados.filter((x) => x.ok).length, ok = hechos === pasos.length;
+  await exec('UPDATE nh_dalia_propuestas SET estado=:e, resultado=:r WHERE id=:id AND tenant_id=:t', { e: ok ? 'confirmada' : 'fallida', r: JSON.stringify(resultados), id, t: req.tenant });
+  audit(req, 'dalia_orden', `${p.tipo} confirmada por ${req.user.email} vía Dalia: ${hechos}/${pasos.length}${ok ? '' : ' (' + (resultados[resultados.length - 1].error || 'error') + ')'}`);
+  res.status(ok ? 200 : 409).json({ ok, hechos, pasos: pasos.length, error: ok ? null : resultados[resultados.length - 1].error, enlace: det.enlace, despues: det.despues });
+});
+api.post('/dalia/propuestas/:id/cancelar', async (req, res) => {
+  const id = /^[a-f0-9]{32}$/.test(req.params.id) ? req.params.id : null;
+  if (id) await exec("UPDATE nh_dalia_propuestas SET usado_at=NOW(), estado='cancelada' WHERE id=:id AND tenant_id=:t AND user_id=:u AND usado_at IS NULL", { id, t: req.tenant, u: req.user.id });
+  res.json({ ok: true });
+});
+const tarjeta = (prop, guardada) => ({ id: guardada.id, tipo: prop.tipo, titulo: prop.titulo, lineas: prop.lineas || [], alertas: prop.alertas || [], opciones: prop.opciones || null, faltan: prop.faltan || [], expira_en_minutos: guardada.expira_en_minutos });
+
+/* ── foto a Dalia: boleta y/o remisión -> propuesta de viaje. No crea nada hasta que la persona confirma. ── */
+const fotoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 2 } });
+api.post('/dalia/foto', fotoUpload.fields([{ name: 'boleta', maxCount: 1 }, { name: 'remision', maxCount: 1 }]), async (req, res) => {
+  const fb = req.files && req.files.boleta && req.files.boleta[0], fr = req.files && req.files.remision && req.files.remision[0];
+  if (!fb && !fr) return res.status(400).json({ error: 'falta_foto' });
+  const files = {}; let boleta = null, remision = null;
+  if (fb) { const f = await storeFile(req, 'ticket', fb); if (f.error) return res.status(f.status).json({ error: f.error }); files.boleta = f.id; boleta = cleanOcr(f.mime === 'image/jpeg' ? await llm.leerTicket(f.buffer) : null); }
+  if (fr) { const f = await storeFile(req, 'remision', fr); if (f.error) return res.status(f.status).json({ error: f.error }); files.remision = f.id; remision = D.cleanRemision(f.mime === 'image/jpeg' ? await llm.leerRemision(f.buffer) : null); }
+  if (!boleta && !remision) return res.json({ leido: false, mensaje: llm.aiEnabled() ? 'No pude leer la foto. Tómala de frente y con buena luz, o captura el viaje en Viajes.' : 'La lectura de fotos no está activa. Captura el viaje en Viajes; la foto ya quedó guardada.', files });
+  const t = { t: req.tenant };
+  const cat = { trucks: await sel('SELECT id, unidad, placas, empresa, chofer_id, active FROM nh_trucks WHERE tenant_id=:t', t), obras: await sel('SELECT id, nombre, clave, active FROM nh_obras WHERE tenant_id=:t', t),
+    drivers: await sel('SELECT id, nombre, active FROM nh_drivers WHERE tenant_id=:t', t), tarifas: await sel('SELECT id, nombre, material, planta_id, obra_id, unidad, precio, active FROM nh_tarifas WHERE tenant_id=:t AND active', t) };
+  const sug = boleta ? await sugerencias(req, boleta) : null;
+  const sugRem = remision ? D.sugerirRemision(remision, cat) : null;
+  const prop = ORD.viajeDesdeLectura({ boleta, remision, sug, sugRem, cat, hoy: hoyMx(), files });
+  if (prop.pasos[0].body.vale_no) {
+    const dup = await one('SELECT id FROM nh_viajes WHERE tenant_id=:t AND vale_no=:n', { t: req.tenant, n: prop.pasos[0].body.vale_no });
+    if (dup) prop.alertas.unshift(`El vale ${prop.pasos[0].body.vale_no} ya está registrado (viaje ${dup.id}): sería el mismo viaje cobrado dos veces. No lo confirmes.`);
+  }
+  const g = await guardarPropuesta(req.tenant, req.user.id, prop);
+  if (g.error) return res.status(400).json(g);
+  audit(req, 'dalia_foto', `${fb ? 'boleta' : ''}${fb && fr ? '+' : ''}${fr ? 'remision' : ''}`);
+  res.json({ leido: true, propuesta: tarjeta(prop, g) });
+});
+
+api.get('/dalia/resumen', async (req, res) => res.json(await resumenDelDia(req.tenant, req.user.role)));
+
+const daliaDeps = () => ({ hoyMx, sel, M, A, tableroDe, saludDe, nominaCfg: nominaCfgDe, diasCredito: DIAS_CREDITO, lectorConModelo: () => llm.aiEnabled(), iniSem, decisionDe, antiguedadDe, resultadoObrasDe,
+  diaClave, resumenDelDia, guardarPropuesta, guardarReporte, PLANTILLAS, ALERTA_TXT: D.ALERTA_TXT });
 api.post('/dalia/chat', async (req, res) => {
   const k = 'dalia|' + req.user.id;
   if (tooMany(k, 40)) return res.status(429).json({ reply: 'Me hiciste muchas preguntas seguidas. Espera unos minutos y seguimos.', error: 'too_many' });
   noteAttempt(k);
   const t = await one('SELECT name FROM nh_tenants WHERE id=:t', { t: req.tenant });
-  const r = await dalia.responder((req.body || {}).messages, { tenant: req.tenant, empresa: t && t.name, usuario: req.user.name || null, rol: req.user.role, D: daliaDeps() });
+  const r = await dalia.responder((req.body || {}).messages, { tenant: req.tenant, empresa: t && t.name, usuario: req.user.name || null, userId: req.user.id, rol: req.user.role, D: daliaDeps() });
   audit(req, 'dalia', (r.composed_by || '') + (r.herramientas && r.herramientas.length ? ': ' + r.herramientas.join(',') : ''));
-  res.json({ reply: r.reply, source: r.source, composed_by: r.composed_by });
+  const actions = (r.propuestas || []).map((p) => ({ name: 'neohaul_propuesta', input: p })).concat((r.reportes || []).map((x) => ({ name: 'neohaul_reporte', input: x })));
+  res.json({ reply: r.reply, source: r.source, composed_by: r.composed_by, actions });
 });
 
 /* ── usuarios y actividad ────────────────────────────────────────────── */
@@ -1933,6 +2183,7 @@ api.get('/actividad', usersOnly, async (req, res) => {
 
 router.use((err, req, res, next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'archivo_muy_grande' });
+  if (err && (err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_FILE_COUNT')) return res.status(400).json({ error: 'campo_de_archivo_invalido' });
   console.error('[neohaul]', err && err.message);
   if (res.headersSent) return next(err);
   res.status(500).json({ error: 'internal' });

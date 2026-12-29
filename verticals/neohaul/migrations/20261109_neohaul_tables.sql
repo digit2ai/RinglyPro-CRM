@@ -412,3 +412,36 @@ ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS revisado_at TIMESTAMPTZ;
 ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS revisado_por INTEGER;
 ALTER TABLE nh_gastos ADD COLUMN IF NOT EXISTS revisado_nota VARCHAR(300);
 CREATE INDEX IF NOT EXISTS nh_gastos_viaje_ix ON nh_gastos (tenant_id, viaje_id) WHERE viaje_id IS NOT NULL;
+
+-- ── 2026-12-29: el cerebro de Dalia ──
+-- Una orden de Dalia es una PROPUESTA guardada aquí. La persona la confirma con un botón y se ejecuta la ruta de la
+-- pantalla con SU sesión. Caduca en 10 minutos, se usa una sola vez y solo la confirma quien la pidió.
+CREATE TABLE IF NOT EXISTS nh_dalia_propuestas (
+  id VARCHAR(40) PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  tipo VARCHAR(40) NOT NULL,
+  titulo VARCHAR(300),
+  detalle JSONB,
+  pasos JSONB NOT NULL,
+  opciones JSONB,
+  expires_at TIMESTAMPTZ NOT NULL,
+  usado_at TIMESTAMPTZ,
+  estado VARCHAR(20) NOT NULL DEFAULT 'propuesta', -- propuesta | confirmada | fallida | cancelada
+  resultado JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS nh_dalia_propuestas_ix ON nh_dalia_propuestas (tenant_id, user_id, created_at DESC);
+-- Mis reportes: cada reporte guarda las filas que calculó el sistema (el modelo nunca escribe una cifra).
+CREATE TABLE IF NOT EXISTS nh_reportes (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  user_id INTEGER,
+  plantilla VARCHAR(40) NOT NULL,
+  titulo VARCHAR(300) NOT NULL,
+  params JSONB,
+  datos JSONB NOT NULL,
+  via VARCHAR(20) NOT NULL DEFAULT 'pantalla', -- pantalla | dalia
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS nh_reportes_ix ON nh_reportes (tenant_id, created_at DESC);

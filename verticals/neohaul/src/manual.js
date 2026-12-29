@@ -107,7 +107,19 @@ const MANUAL = {
     pasos: ['Menú > Ajustes > Guía de usuario: 12 pasos de principio a fin, cada uno con el rol que lo hace, una captura de pantalla y "Hazlo aquí" para hacerlo desde ahí.',
       'Los botones con flechita abren la pantalla en otra pestaña para no perder la guía. Arriba puedes ver solo los pasos de un rol.'] },
   tablas: { titulo: 'Ordenar y filtrar tablas', normalmente: 'todos', palabras: ['ordenar', 'filtrar', 'buscar en la tabla', 'sortear'],
-    pasos: ['En cualquier tabla, un clic en el encabezado de una columna ordena; otro clic invierte el orden.', 'Arriba de cada tabla, "Filtrar…" busca en todas las columnas o en la que elijas.'] }
+    pasos: ['En cualquier tabla, un clic en el encabezado de una columna ordena; otro clic invierte el orden.', 'Arriba de cada tabla, "Filtrar…" busca en todas las columnas o en la que elijas.'] },
+  dalia_ordenes: { titulo: 'Pedirle a Dalia que haga algo', normalmente: 'Captura, Administrador y Director (el contador solo pregunta)', palabras: ['dalia', 'orden', 'que lo haga', 'hazlo', 'confirma', 'asigna', 'registra', 'anota', 'arma la estimacion', 'tarjeta'],
+    pasos: ['Escríbele a Dalia lo que quieres en tus palabras: «confirma los viajes de ayer», «asigna el 03 y el 05 al pedido de Santiago», «arma la estimación de N18 de esta semana», «anota 350 de caseta al camión 01 con caja chica».',
+      'Dalia NO lo hace sola: te muestra una tarjeta con lo que va a hacer y los avisos. Revísala y aprieta "Confirmar" (o "Cancelar").',
+      'Se ejecuta con tus permisos, igual que si lo hicieras en la pantalla, y queda en la bitácora como «vía Dalia». La tarjeta caduca en 10 minutos.',
+      'Nada se borra por chat, y los importes salen de la tarifa o de la estimación: no se dictan.'] },
+  dalia_foto: { titulo: 'Mandarle a Dalia la foto de la boleta y la remisión', normalmente: 'Captura', palabras: ['foto a dalia', 'mandar foto', 'boleta y remision', 'foto de la remision'],
+    pasos: ['Aprieta el botón "Foto a Dalia" (abajo a la derecha, junto a Dalia).', 'Elige la foto de la boleta, la de la remisión o las dos, y aprieta "Enviar a Dalia".',
+      'Dalia lee los datos, busca el camión por las placas, la obra y la tarifa, y te muestra el viaje en una tarjeta. Si algo falta, lo escoges en la misma tarjeta.',
+      'Aprieta "Confirmar" para registrar el viaje (queda capturado, sin confirmar). Si la boleta es de otro transportista o algo no cuadra, la tarjeta lo dice antes.'] },
+  reportes: { titulo: 'Reportes', normalmente: 'todos', palabras: ['reporte', 'reportes', 'relacion de viajes', 'imprimir', 'bajar a excel', 'pagos del viernes', 'mis reportes'],
+    pasos: ['Menú > Semana > Reportes. Elige el reporte (relación de viajes por obra, viajes sin remisión, pagos de la semana, resultado por camión o por obra, antigüedad por proveedor, requisiciones sin folio), las fechas o la semana y, si quieres, la obra.',
+      'Aprieta "Armar reporte". Se guarda en «Mis reportes» y se puede "Imprimir" o "Bajar a Excel (CSV)".', 'También se lo puedes pedir a Dalia: «dame la relación de viajes de Acueducto de esta semana».'] }
 };
 // Permisos REALES de la app (los mismos que valida el servidor). "normalmente" en cada tema es quién suele hacerlo, no quién puede.
 const PERMISOS = {
