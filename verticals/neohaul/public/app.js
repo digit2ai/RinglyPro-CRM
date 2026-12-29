@@ -444,19 +444,15 @@
     h.setAttribute('data-label', 'Pregúntale a Dalia');
     h.setAttribute('data-chat', new URL('api/v1/dalia/chat', location.href).pathname);
     h.setAttribute('data-chat-header', 'X-NeoHaul: 1');
+    // El clip del chat: foto de la boleta o la remisión, factura de diésel (PDF o XML), la PPS o el Excel de la planta.
+    if (canEdit()) { h.setAttribute('data-attach', new URL('api/v1/dalia/archivo', location.href).pathname); h.setAttribute('data-attach-accept', 'image/*,application/pdf,.xml,text/xml,.xlsx,.csv'); }
     h.setAttribute('data-accent', '#f0a35e');
     h.setAttribute('data-accent2', '#14213d');
     document.body.appendChild(h);
     const sc = document.createElement('script');
-    sc.src = '/embed/voice-orb.js?v=3'; sc.defer = true;
+    sc.src = '/embed/voice-orb.js?v=4'; sc.defer = true;
+    sc.onload = avisoDeDalia;
     document.body.appendChild(sc);
-    if (canEdit() && !document.getElementById('dalia-foto')) {
-      const b = document.createElement('button');
-      b.id = 'dalia-foto'; b.className = 'dalia-foto noprint'; b.type = 'button'; b.textContent = 'Foto a Dalia';
-      b.title = 'Manda la foto de la boleta y/o la remisión: Dalia prepara el viaje y tú lo confirmas.';
-      b.onclick = fotoADalia;
-      document.body.appendChild(b);
-    }
   }
 
   /* ── el cerebro de Dalia en la pantalla: tarjetas que la persona confirma ──
@@ -496,25 +492,26 @@
     if (d.name === 'neohaul_propuesta' && d.input && d.input.id) tarjetaDalia(d.input);
     if (d.name === 'neohaul_reporte' && d.input && d.input.id) { S.repAbrir = d.input.id; if (S.view === 'reportes') go('reportes'); else location.hash = 'reportes'; }
   });
-  function fotoADalia() {
-    const m = modal(`<h2 style="margin-top:0">Foto a Dalia</h2><p class="muted">Manda la boleta de la báscula, la remisión firmada o las dos. Dalia lee los datos, busca el camión, la obra y la tarifa, y te prepara el viaje para que lo confirmes.</p>
-      <form id="fd" class="form" style="grid-template-columns:1fr 1fr"><div>${dropBox('boleta', 'image/*', 'Boleta o vale (foto)')}</div><div>${dropBox('remision', 'image/*', 'Remisión (foto)')}</div>
-      <div style="grid-column:1/-1" class="row"><button class="btn" type="button" data-close>Cancelar</button><button class="btn primary">Enviar a Dalia</button></div><div class="err" style="grid-column:1/-1"></div></form>`);
-    const f = m.querySelector('#fd');
-    f.onsubmit = (e) => {
-      e.preventDefault();
-      const btn = f.querySelector('.btn.primary');
-      busy(btn, async () => {
-        const fd = new FormData(); ['boleta', 'remision'].forEach((k) => { const i = f.querySelector(`[name="${k}"]`); if (i.files[0]) fd.append(k, i.files[0]); });
-        if (![...fd.keys()].length) { f.querySelector('.err').textContent = ERR_DALIA.falta_foto; return; }
-        btn.textContent = 'Leyendo…';
-        try {
-          const r = await api('dalia/foto', { method: 'POST', body: fd });
-          if (!r.leido) { f.querySelector('.err').textContent = r.mensaje; btn.textContent = 'Enviar a Dalia'; return; }
-          m.remove(); tarjetaDalia(r.propuesta);
-        } catch (er) { f.querySelector('.err').textContent = ERR_DALIA[er && er.error] || errMsg(er); btn.textContent = 'Enviar a Dalia'; }
-      });
-    };
+  /* Dalia habla primero: al abrir la app, si hay pendientes que piden atención, aparece un aviso junto a ella
+     (una vez por sesión del navegador). Tocarlo abre a Dalia con el resumen del día; no se dice nada en voz si la voz está apagada. */
+  async function avisoDeDalia() {
+    try {
+      if (sessionStorage.getItem('nh_aviso_dalia')) return;
+      const rd = await api('dalia/resumen');
+      const urg = (rd.lineas || []).filter((l) => l.nivel === 'atencion');
+      if (!urg.length || document.getElementById('dalia-aviso')) return;
+      sessionStorage.setItem('nh_aviso_dalia', '1');
+      const b = document.createElement('button');
+      b.id = 'dalia-aviso'; b.type = 'button'; b.className = 'dalia-aviso noprint';
+      b.innerHTML = `<b>Dalia:</b> ${esc(rd.saludo)}. Tienes ${urg.length} ${urg.length === 1 ? 'pendiente que pide' : 'pendientes que piden'} atención. <u>Ver</u><span class="x" aria-label="Cerrar">×</span>`;
+      b.onclick = (e) => {
+        b.remove();
+        if (e.target.classList.contains('x')) return;
+        if (window.D2AIVoiceOrb && window.D2AIVoiceOrb.say) window.D2AIVoiceOrb.say(rd.texto + ' Dime qué quieres que haga y te preparo la tarjeta.');
+        else go('tablero');
+      };
+      document.body.appendChild(b);
+    } catch (_) { /* sin aviso: el tablero ya muestra el día */ }
   }
 
   /* ── reportes: plantillas fijas; las cifras las calcula el servidor ── */
@@ -528,7 +525,31 @@
   const TOT_L = { viajes: 'Viajes', importe: 'Importe antes de IVA', facturas: 'Facturas', a_pagar: 'A pagar', saldo_en_banco: 'Saldo en banco', remanente: 'Remanente', ingresos: 'Ingresos', costos: 'Costos',
     directos: 'Gastos directos', resultado: 'Resultado', total: 'Total', requisiciones: 'Requisiciones' };
   const esDinero = (k) => !['viajes', 'facturas', 'requisiciones'].includes(k);
+  /* Reporte libre: secciones del motor (indicadores, tablas, gráficas) que apuntan a consultas calculadas por el servidor. */
+  function verLibre(r) {
+    const C = r.consultas || {};
+    const fmtV = (v, tipo, nombre) => (v == null ? '' : typeof v === 'number' ? (/%|porcentaje/i.test(nombre) ? qty(v) + '%' : /litro|^viajes$|renglon|registro|cantidad|n[uú]mero|toneladas/i.test(nombre) ? qty(v) : pesos(v)) : tipo === 'fecha' ? fmtF(v) : esc(v));
+    const tablaDe = (c, cols) => { const idx = cols && cols.length ? c.columnas.map((x, i) => (cols.includes(x.nombre) ? i : -1)).filter((i) => i >= 0) : c.columnas.map((_, i) => i);
+      return `<div class="tbl"><table class="cards"><thead><tr>${idx.map((i) => `<th>${esc(c.columnas[i].nombre)}</th>`).join('')}</tr></thead><tbody>${c.filas.map((f) => `<tr>${idx.map((i) => `<td data-l="${esc(c.columnas[i].nombre)}"${typeof f[i] === 'number' ? ' class="n"' : ''}>${fmtV(f[i], c.columnas[i].tipo, c.columnas[i].nombre)}</td>`).join('')}</tr>`).join('') || '<tr><td class="muted">Sin renglones.</td></tr>'}</tbody></table></div>`; };
+    const barras = (c, s) => { const je = c.columnas.findIndex((x) => x.nombre === s.etiqueta); const jv = c.columnas.findIndex((x) => x.nombre === (s.valores || [])[0]);
+      const e = je >= 0 ? je : 0, v = jv >= 0 ? jv : c.columnas.findIndex((x) => x.tipo === 'numero'); if (v < 0) return tablaDe(c);
+      const max = Math.max(1, ...c.filas.map((f) => Math.abs(Number(f[v]) || 0)));
+      return `<div class="barras">${c.filas.slice(0, 25).map((f) => `<div class="bar-row"><span class="bl">${esc(f[e])}</span><span class="bt"><span style="width:${Math.max(1, Math.round(Math.abs(Number(f[v]) || 0) / max * 100))}%"></span></span><span class="bv">${fmtV(f[v], 'numero', c.columnas[v].nombre)}</span></div>`).join('')}</div>`; };
+    const sec = (s) => { const c = C[s.consulta];
+      if (s.tipo === 'texto') return `<div class="note">${esc(s.texto)}</div>`;
+      if (s.tipo === 'indicadores') return `<div class="grid">${(s.items || []).map((it) => { const q = C[it.consulta]; if (!q) return ''; const j = q.columnas.findIndex((x) => x.nombre === it.columna); const v = j >= 0 && q.filas[it.fila || 0] ? q.filas[it.fila || 0][j] : null;
+        return `<div class="card kpi"><div class="l">${esc(it.etiqueta)}</div><div class="v">${fmtV(v, 'numero', it.columna)}</div></div>`; }).join('')}</div>`;
+      if (!c) return '';
+      return `<div class="card">${s.titulo ? `<h2 style="margin-top:0">${esc(s.titulo)}</h2>` : ''}${s.tipo === 'grafica' ? barras(c, s) : tablaDe(c, s.columnas)}</div>`; };
+    main().innerHTML = `<div class="row noprint" style="margin-bottom:10px"><button class="btn small" id="volver">Volver a reportes</button><button class="btn small" id="imp">Imprimir</button></div>
+      <h1>${esc(r.titulo)}</h1><p class="sub">Grupo NeoHaul · armado el ${fmtF(String(r.created_at || '').slice(0, 10))}${r.via === 'dalia' ? ' por Dalia' : ''} · las cifras las calcula el sistema</p>
+      <div class="note">Pediste: «${esc(r.params && r.params.peticion)}»${r.entendido && typeof r.entendido === 'string' ? `<br>Lo entendí así: ${esc(r.entendido)}` : ''}</div>
+      ${r.resumen ? `<p>${esc(r.resumen)}</p>` : ''}${(r.secciones || []).map(sec).join('')}`;
+    main().querySelector('#volver').onclick = () => { S.repAbrir = null; go('reportes'); };
+    main().querySelector('#imp').onclick = () => window.print();
+  }
   function verReporte(r) {
+    if (r.libre) return verLibre(r);
     const cols = r.columnas || [];
     // Una celda que empieza con = + - @ se neutraliza: un concepto escrito por alguien no debe volverse una fórmula en Excel.
     const cel = (v) => { let x = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(x) && !/^-?\d+(\.\d+)?$/.test(x)) x = "'" + x; return `"${x.replace(/"/g, '""')}"`; };
@@ -549,7 +570,9 @@
     const [pls, mis] = await Promise.all([api('reportes/plantillas'), api('reportes')]);
     const ini = lunes();
     main().innerHTML = `<h1>Reportes</h1><p class="sub">Relación de viajes, pagos de la semana, resultado por camión y por obra… Las cifras las calcula el sistema. También se los puedes pedir a Dalia.</p>
-      <div class="card"><form id="nr" class="form"><div><label>Reporte</label><select name="plantilla">${pls.map((p) => `<option value="${p.id}">${esc(p.titulo)}</option>`).join('')}</select></div>
+      <div class="card"><form id="nl" class="form" style="grid-template-columns:1fr auto"><div><label>Pídelo con tus palabras</label><input name="peticion" maxlength="500" placeholder="Ej.: importe de viajes por obra de diciembre · litros de diésel por camión de la semana pasada · los 5 proveedores con más gastos"></div>
+        <div style="align-self:end"><button class="btn primary">Armar</button></div><div class="err" style="grid-column:1/-1"></div></form></div>
+      <div class="card"><form id="nr" class="form"><div><label>O elige un reporte fijo</label><select name="plantilla">${pls.map((p) => `<option value="${p.id}">${esc(p.titulo)}</option>`).join('')}</select></div>
         <div data-p="desde"><label>Desde</label><input type="date" name="desde" value="${ini}"></div><div data-p="hasta"><label>Hasta</label><input type="date" name="hasta" value="${dias(ini, 6)}"></div>
         <div data-p="semana"><label>Semana (cualquier día)</label><input type="date" name="semana" value="${hoy()}"></div>
         <div data-p="obra"><label>Obra (opcional)</label><select name="obra_id">${opts(activos('obras'), (o) => o.nombre, '', 'Todas')}</select></div>
@@ -567,6 +590,14 @@
         ['desde', 'hasta', 'semana'].forEach((k) => { if (p.params.includes(k)) b[k] = f[k].value; });
         if (p.params.includes('obra') && f.obra_id.value) b.obra_id = f.obra_id.value;
         try { verReporte(await api('reportes', { method: 'POST', body: b })); } catch (er) { f.querySelector('.err').textContent = errMsg(er); }
+      });
+    };
+    const fl = main().querySelector('#nl');
+    fl.onsubmit = (e) => {
+      e.preventDefault();
+      busy(fl.querySelector('.btn.primary'), async () => {
+        try { verReporte(await api('reportes', { method: 'POST', body: { plantilla: 'libre', peticion: fl.peticion.value } })); }
+        catch (er) { fl.querySelector('.err').textContent = (er && er.mensaje) || errMsg(er); }
       });
     };
     main().querySelectorAll('[data-ver]').forEach((b) => { b.onclick = async () => verReporte(await api('reportes/' + b.dataset.ver)); });

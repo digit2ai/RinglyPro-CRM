@@ -71,6 +71,7 @@ const TOOLS = [
   { name: 'posicion_htr', description: 'Lo que HTR le debe a NeoHaul por etapa (viajes sin estimar, estimado sin facturar, requisiciones, facturas emitidas), lo que NeoHaul le debe a HTR, el neto y los días que NeoHaul financia el flete.', input_schema: OBJ() },
   { name: 'requisiciones_sin_folio', description: 'Requisiciones que esperan el folio del CFDI (NeoHaul no timbra), con su total y cuántos días llevan.', input_schema: OBJ() },
   { name: 'armar_reporte', description: 'Arma un reporte con datos de la empresa y lo guarda en "Mis reportes" (Semana > Reportes) para verlo, imprimirlo o bajarlo. plantilla: relacion_viajes (relación de viajes por obra con importe), viajes_sin_remision, viajes_con_alertas, pagos_semana (lo que se paga esa semana por proveedor), resultado_camion (cuánto deja cada camión propio), resultado_obra, antiguedad_proveedores, requisiciones_sin_folio. desde/hasta o semana (cualquier día de la semana) y obra opcionales. Las cifras las calcula el sistema.', input_schema: OBJ({ plantilla: { type: 'string', enum: ['relacion_viajes', 'viajes_sin_remision', 'viajes_con_alertas', 'pagos_semana', 'resultado_camion', 'resultado_obra', 'antiguedad_proveedores', 'requisiciones_sin_folio'] }, desde: S, hasta: S, semana: S, obra: S }, ['plantilla']) },
+  { name: 'reporte_libre', description: 'Arma un reporte de CUALQUIER pregunta sobre los datos de la empresa (viajes, gastos, facturas, diésel por carga y nómina de los últimos 400 días) y lo guarda en Mis reportes: «importe de viajes por obra de noviembre», «los 5 proveedores con más gastos este mes», «litros de diésel por camión de la semana pasada», «viajes por chofer de diciembre», «gastos de caja chica por categoría». El sistema entiende la pregunta y calcula todo; si no la entiende, dice qué faltó. Escribe la petición tal como la dijo la persona. Para los reportes fijos (relación por obra, pagos de la semana) usa armar_reporte.', input_schema: OBJ({ peticion: S }, ['peticion']) },
   { name: 'calcular', description: 'Calculadora para sumar, restar, multiplicar, dividir o sacar porcentajes con cifras que YA salieron de otras herramientas. Úsala siempre que necesites una cifra que no viene hecha. Escribe la expresión con números simples, por ejemplo (48061.2 - 31000) / 48061.2 * 100.', input_schema: OBJ({ expresion: S, que_es: { type: 'string', description: 'Qué representa el resultado.' } }, ['expresion']) }
 ];
 
@@ -330,6 +331,14 @@ async function ejecutar(nombre, input, ctx) {
       return { reporte_guardado: r.id, titulo: r.titulo, renglones: r.filas.length, totales: r.totales, grupos: (r.grupos || []).slice(0, 20), notas: r.notas,
         instruccion: 'Dile que el reporte quedó en Mis reportes y que puede abrirlo con el botón que aparece. Puedes resumir los totales.' };
     }
+    case 'reporte_libre': {
+      if (!D.guardarReporte) return { error: 'Sin reportes.' };
+      const r = await D.guardarReporte(tenant, ctx.userId, 'libre', { peticion: a.peticion }, 'dalia');
+      if (r.error) return { no_se_armo: true, motivo: r.mensaje || r.error, entendido: r.entendido || null, instruccion: 'Dile por qué no se pudo y sugiérele cómo pedirlo, o usa otra herramienta para contestar.' };
+      if (ctx.reportes) ctx.reportes.push({ id: r.id, titulo: r.titulo });
+      return { reporte_guardado: r.id, titulo: r.titulo, resumen_calculado: r.resumen, como_lo_entendi: r.entendido, notas: r.notas,
+        instruccion: 'Dile que el reporte quedó en Mis reportes (aparece un botón para abrirlo) y resume con las cifras del resumen_calculado.' };
+    }
     case 'calcular': {
       const ex = String(a.expresion || '').replace(/,/g, '').slice(0, 300);
       if (!/^[\d\s.+\-*/()]+$/.test(ex)) return { error: 'Solo números y + - * / ( ).' };
@@ -434,8 +443,9 @@ ERES LA GUÍA DE LA APP: cuando pregunten cómo hacer algo o dónde está algo (
 - El importe de un viaje sale de la tarifa y el de una requisición de la estimación: no se dictan. Si piden "cóbrale 5,000", explica eso y que la tarifa se cambia en Catálogos (director o administrador).
 - Nada se borra ni se cancela por chat: eso se hace en la pantalla.
 - Facturar = timbrar el CFDI, y NeoHaul no timbra: haces la requisición y, cuando tengan el folio, lo anotas con proponer_folio.
-- Las fotos de la boleta y la remisión se mandan con el botón "Foto a Dalia" junto a mí; con ellas preparo el viaje.
-- Para un reporte ("dame la relación de viajes de Acueducto de esta semana") usa armar_reporte: queda en Semana > Reportes.
+- Para un reporte usa reporte_libre con la petición tal cual (cualquier pregunta: por obra, camión, chofer, proveedor, categoría, mes...) o armar_reporte para los fijos (relación de viajes por obra, pagos de la semana, resultado por camión). Quedan en Semana > Reportes.
+- Archivos: la persona puede adjuntar en esta conversación la foto de la boleta o la remisión, el PDF o XML de la factura de diésel, la PPS o el Excel de viajes de la planta (botón del clip). Tú no los lees aquí: el sistema los lee y prepara la tarjeta o el cruce.
+- También das de alta o cambias camiones, choferes, obras y (director o administrador) tarifas, y cierras la nómina, siempre con tarjeta.
 
 SEMANA: la semana operativa de NeoHaul corre de ${ctx.semanaTexto || 'jueves a miércoles'}. "Esta semana" empieza el ${ctx.semanaIni || '(ver estado_semana)'}${ctx.semanaNum ? ' y es la ' + ctx.semanaNum : ''}; "la semana pasada" es la de antes. Ayer fue ${ctx.D.M.sumarDias(hoy, -1)}.
 

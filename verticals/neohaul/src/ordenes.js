@@ -20,7 +20,11 @@ const PASOS_PERMITIDOS = [
   ['POST', /^\/pedidos$/], ['POST', /^\/pedidos\/\d+\/asignar$/], ['POST', /^\/viajes$/], ['POST', /^\/viajes\/confirmar$/],
   ['POST', /^\/estimaciones$/], ['PATCH', /^\/estimaciones\/\d+$/], ['POST', /^\/estimaciones\/\d+\/requisicion$/],
   ['PATCH', /^\/facturas\/\d+$/], ['POST', /^\/gastos$/], ['POST', /^\/taller$/], ['PUT', /^\/nomina$/],
-  ['POST', /^\/gastos\/\d+\/autorizar$/], ['PUT', /^\/pps\/disponible$/], ['POST', /^\/pps\/decision$/]
+  ['POST', /^\/gastos\/\d+\/autorizar$/], ['PUT', /^\/pps\/disponible$/], ['POST', /^\/pps\/decision$/],
+  ['POST', /^\/trucks$/], ['PATCH', /^\/trucks\/\d+$/], ['POST', /^\/drivers$/], ['PATCH', /^\/drivers\/\d+$/],
+  ['POST', /^\/obras$/], ['PATCH', /^\/obras\/\d+$/], ['POST', /^\/tarifas$/], ['PATCH', /^\/tarifas\/\d+$/], ['POST', /^\/nomina\/cerrar$/],
+  // Archivos que se suben en la conversación: el archivo ya está guardado y el paso solo dice cuál es.
+  ['POST', /^\/diesel\/importar$/], ['POST', /^\/gastos\/importar-pps$/]
 ];
 function pasoPermitido(p) {
   if (!p || typeof p !== 'object') return false;
@@ -28,6 +32,9 @@ function pasoPermitido(p) {
   if (!ok) return false;
   if (p.method === 'PATCH' && /^\/facturas\//.test(p.path) && !['emitida', 'cobrada'].includes(p.body && p.body.estado)) return false;
   if (p.method === 'PATCH' && /^\/estimaciones\//.test(p.path) && !['enviada', 'aprobada'].includes(p.body && p.body.estado)) return false;
+  const conArchivo = /^\/(diesel\/importar|gastos\/importar-pps)$/.test(p.path);
+  if (conArchivo !== !!p.archivo) return false; // solo esas dos rutas llevan archivo, y siempre lo llevan
+  if (p.archivo && !(Number.isInteger(p.archivo.file_id) && p.archivo.file_id > 0)) return false;
   return true;
 }
 
@@ -106,6 +113,11 @@ const TOOLS = [
   { name: 'proponer_gasto', rol: 'editar', description: 'ORDEN. Registrar un gasto: caseta, maniobra, talacha, llanta, refacción, renta de plataforma. total = el monto que dijo la persona. caja_chica = true si se pagó en efectivo de la caja chica (entonces necesita camión u obra). viaje_id si es gasto de un viaje.', input_schema: OBJ({ concepto: S, total: N, categoria: { type: 'string', enum: ['casetas', 'maniobras', 'talachas', 'llantas', 'refacciones', 'taller', 'renta_equipo', 'diesel', 'otros'] }, camion: S, obra: S, caja_chica: B, proveedor: S, fecha: S, viaje_id: N }, ['concepto', 'total']) },
   { name: 'proponer_taller', rol: 'editar', description: 'ORDEN. Registrar un servicio de taller. cliente = NeoHaul (camión propio) o la empresa hermana a la que se le cobra.', input_schema: OBJ({ camion: S, unidad_externa: S, cliente: S, trabajos: S, refacciones: N, mano_obra: N, mecanico: S, fecha: S }, ['trabajos']) },
   { name: 'proponer_incidencia', rol: 'editar', description: 'ORDEN. Anotar en la nómina la asistencia de un día: asistio, retardo, falto, incapacidad, vacaciones o descanso.', input_schema: OBJ({ chofer: S, fecha: S, incidencia: { type: 'string', enum: ['asistio', 'retardo', 'falto', 'incapacidad', 'vacaciones', 'descanso'] } }, ['chofer', 'fecha', 'incidencia']) },
+  { name: 'proponer_camion', rol: 'editar', description: 'ORDEN. Dar de alta un camión o cambiar uno (placas, chofer habitual, tipo, capacidad, o darlo de baja con activo=false). accion alta|cambio. Para cambio, camion = el que ya existe ("el 03", placas).', input_schema: OBJ({ accion: { type: 'string', enum: ['alta', 'cambio'] }, camion: S, empresa: { type: 'string', enum: ['NeoHaul', 'TTS', 'SEMAQSA', 'Externo'] }, numero: S, placas: S, tipo: S, capacidad_m3: N, chofer: S, activo: B }, ['accion']) },
+  { name: 'proponer_chofer', rol: 'editar', description: 'ORDEN. Dar de alta o cambiar una persona de Choferes y nómina (teléfono, salario semanal, comisión, puesto, fecha de ingreso o de baja). accion alta|cambio. Para cambio, chofer = su nombre.', input_schema: OBJ({ accion: { type: 'string', enum: ['alta', 'cambio'] }, chofer: S, nombre: S, telefono: S, empresa: { type: 'string', enum: ['NeoHaul', 'TTS', 'SEMAQSA', 'Externo'] }, puesto: { type: 'string', enum: ['chofer', 'mecanico'] }, salario_semanal: N, comision_pct: N, fecha_ingreso: S, fecha_baja: S }, ['accion']) },
+  { name: 'proponer_obra', rol: 'editar', description: 'ORDEN. Dar de alta o cambiar una obra (nombre, clave, cliente, ingeniero y su teléfono). accion alta|cambio. Para cambio, obra = la que ya existe.', input_schema: OBJ({ accion: { type: 'string', enum: ['alta', 'cambio'] }, obra: S, nombre: S, clave: S, cliente: S, ingeniero: S, ingeniero_tel: S }, ['accion']) },
+  { name: 'proponer_tarifa', rol: 'admin', description: 'ORDEN (director o administrador). Dar de alta o cambiar una tarifa: nombre, material, origen, destino, unidad (tonelada, viaje o dia) y precio. Los viajes ya capturados conservan su precio. accion alta|cambio; para cambio, tarifa = la que ya existe.', input_schema: OBJ({ accion: { type: 'string', enum: ['alta', 'cambio'] }, tarifa: S, nombre: S, material: S, origen: S, destino: S, unidad: { type: 'string', enum: ['tonelada', 'viaje', 'dia'] }, precio: N, obra: S }, ['accion']) },
+  { name: 'proponer_cerrar_nomina', rol: 'editar', description: 'ORDEN. Cerrar la nómina de una semana (ya no se puede cambiar). semana = cualquier día de esa semana; sin semana = esta.', input_schema: OBJ({ semana: S }) },
   { name: 'proponer_autorizar_diesel', rol: 'admin', description: 'ORDEN (director o administrador). Autorizar facturas de diésel de la gasolinera para que se puedan programar. folio o proveedor; sin nada = todas las pendientes de autorizar.', input_schema: OBJ({ folio: S, proveedor: S }) },
   { name: 'proponer_saldo_banco', rol: 'admin', description: 'ORDEN (director o administrador). Capturar el saldo en banco de la semana para la decisión del jueves.', input_schema: OBJ({ monto: N, semana: S, nota: S }, ['monto']) },
   { name: 'proponer_decision_pago', rol: 'admin', description: 'ORDEN (director o administrador). Decidir pagos del jueves: decision si (todo el saldo), parcial (con monto) o no. Cada renglón: proveedor y/o folio.', input_schema: OBJ({ semana: S, decisiones: { type: 'array', items: OBJ({ proveedor: S, folio: S, decision: { type: 'string', enum: ['si', 'parcial', 'no'] }, monto: N }, ['decision']) } }, ['decisiones']) }
@@ -282,6 +294,102 @@ async function proponer(nombre, a, ctx) {
         lineas: [`Semana S${M.numeroSemana(semana)} (${fmtF(semana)} al ${fmtF(M.sumarDias(semana, 6))})`, 'Los bonos, descuentos y el total los recalcula la nómina con sus reglas'],
         alertas: prev ? [] : ['Esta persona aún no tiene la nómina de esa semana guardada; se guarda con su salario y comisión normales.'],
         pasos: [{ method: 'PUT', path: '/nomina', body }], enlace: 'nomina' };
+    }
+    case 'proponer_camion': {
+      const body = {}, lineas = [];
+      let prev = null;
+      if (a.accion === 'cambio') {
+        const c = buscarCamion(await sel('SELECT k.id, k.unidad, k.placas, k.empresa, k.propio, k.chofer_id FROM nh_trucks k WHERE k.tenant_id=:t ORDER BY k.propio DESC, k.unidad'), a.camion);
+        if (c.length !== 1) return pregunta(c.length ? `¿Qué camión? ${nombres(c, (k) => k.unidad)}.` : `No encontré el camión «${a.camion || ''}».`);
+        prev = c[0];
+      } else {
+        if (!a.numero && !a.placas) return pregunta('¿Qué número económico y qué placas tiene el camión?');
+        body.empresa = a.empresa || 'NeoHaul'; body.unidad = String(a.numero || a.placas).slice(0, 60); lineas.push(`Empresa: ${body.empresa}`);
+      }
+      if (a.placas) { body.placas = String(a.placas).slice(0, 30); lineas.push(`Placas: ${body.placas}`); }
+      if (a.numero && prev) { body.unidad = String(a.numero).slice(0, 60); lineas.push(`Número: ${body.unidad}`); }
+      if (!prev && a.numero) lineas.push(`Número: ${a.numero}`);
+      if (a.tipo) { body.tipo = String(a.tipo).slice(0, 60); lineas.push(`Tipo: ${body.tipo}`); }
+      if (a.capacidad_m3 != null) { body.capacidad_m3 = Number(a.capacidad_m3); lineas.push(`Capacidad: ${body.capacidad_m3} m³`); }
+      if (a.chofer) { const d = buscarChofer(await choferesDe(ctx), a.chofer); if (d.length !== 1) return pregunta(d.length ? `¿Qué chofer? ${nombres(d, (x) => x.nombre)}.` : `No encontré al chofer «${a.chofer}».`); body.chofer_id = d[0].id; lineas.push(`Chofer habitual: ${d[0].nombre}`); }
+      if (a.activo === false && prev) { body.active = false; lineas.push('Se da de baja (deja de salir en las listas; su historia se conserva)'); }
+      if (prev && !Object.keys(body).length) return pregunta(`¿Qué le cambio a ${prev.unidad}?`);
+      return { tipo: 'camion', titulo: prev ? `Cambiar el camión ${prev.unidad}` : `Dar de alta el camión ${body.unidad}`, lineas, alertas: [],
+        pasos: [prev ? { method: 'PATCH', path: `/trucks/${prev.id}`, body } : { method: 'POST', path: '/trucks', body }], enlace: 'catalogos' };
+    }
+    case 'proponer_chofer': {
+      const body = {}, lineas = [];
+      let prev = null;
+      if (a.accion === 'cambio') {
+        const c = buscarChofer(await sel('SELECT id, nombre FROM nh_drivers WHERE tenant_id=:t ORDER BY nombre'), a.chofer);
+        if (c.length !== 1) return pregunta(c.length ? `¿Quién? ${nombres(c, (d) => d.nombre)}.` : `No encontré a «${a.chofer || ''}».`);
+        prev = c[0];
+      } else {
+        if (!a.nombre) return pregunta('¿Cómo se llama la persona?');
+        body.empresa = a.empresa || 'NeoHaul'; body.puesto = a.puesto || 'chofer';
+      }
+      if (a.nombre) body.nombre = String(a.nombre).slice(0, 160);
+      if (a.telefono) body.telefono = String(a.telefono).slice(0, 30);
+      if (a.empresa && prev) body.empresa = a.empresa;
+      if (a.puesto && prev) body.puesto = a.puesto;
+      if (a.salario_semanal != null) body.salario_semanal = Number(a.salario_semanal);
+      if (a.comision_pct != null) body.comision_pct = Number(a.comision_pct);
+      if (fecha(a.fecha_ingreso)) body.fecha_ingreso = fecha(a.fecha_ingreso);
+      if (fecha(a.fecha_baja)) body.fecha_baja = fecha(a.fecha_baja);
+      const L = { nombre: 'Nombre', telefono: 'Teléfono', empresa: 'Empresa', puesto: 'Puesto', salario_semanal: 'Salario semanal', comision_pct: 'Comisión', fecha_ingreso: 'Ingreso', fecha_baja: 'Baja' };
+      for (const [k, v] of Object.entries(body)) lineas.push(`${L[k]}: ${k === 'salario_semanal' ? pesos(v) : k === 'comision_pct' ? v + '%' : String(k).startsWith('fecha') ? fmtF(v) : v}`);
+      if (prev && !Object.keys(body).length) return pregunta(`¿Qué le cambio a ${prev.nombre}?`);
+      return { tipo: 'chofer', titulo: prev ? `Cambiar a ${prev.nombre}` : `Dar de alta a ${body.nombre}`, lineas,
+        alertas: body.telefono ? ['Un teléfono de 10 dígitos se toma como de México (+52); de otro país, escríbelo con su lada.'] : [],
+        pasos: [prev ? { method: 'PATCH', path: `/drivers/${prev.id}`, body } : { method: 'POST', path: '/drivers', body }], enlace: 'personal' };
+    }
+    case 'proponer_obra': {
+      const body = {}, lineas = [];
+      let prev = null;
+      if (a.accion === 'cambio') {
+        const c = buscarObra(await obrasDe(ctx), a.obra);
+        if (c.length !== 1) return pregunta(c.length ? `¿Qué obra? ${nombres(c, (o) => o.nombre)}.` : `No encontré la obra «${a.obra || ''}».`);
+        prev = c[0];
+      } else if (!a.nombre) return pregunta('¿Cómo se llama la obra?');
+      if (a.cliente || !prev) {
+        const cls = await sel('SELECT id, nombre FROM nh_clients WHERE tenant_id=:t AND active ORDER BY nombre');
+        const f0 = fold(a.cliente || 'HTR');
+        const c = cls.filter((x) => fold(x.nombre).includes(f0));
+        if (c.length !== 1) return pregunta(c.length ? `¿De qué cliente? ${nombres(c, (x) => x.nombre)}.` : `No encontré el cliente «${a.cliente || 'HTR'}»; dalo de alta en Catálogos.`);
+        body.client_id = c[0].id; lineas.push(`Cliente: ${c[0].nombre}`);
+      }
+      for (const [k, l] of [['nombre', 'Nombre'], ['clave', 'Clave'], ['ingeniero', 'Ingeniero'], ['ingeniero_tel', 'Teléfono del ingeniero']]) if (a[k]) { body[k] = String(a[k]).slice(0, 200); lineas.push(`${l}: ${body[k]}`); }
+      if (prev && !Object.keys(body).length) return pregunta(`¿Qué le cambio a ${prev.nombre}?`);
+      return { tipo: 'obra', titulo: prev ? `Cambiar la obra ${prev.nombre}` : `Dar de alta la obra ${body.nombre}`, lineas, alertas: [],
+        pasos: [prev ? { method: 'PATCH', path: `/obras/${prev.id}`, body } : { method: 'POST', path: '/obras', body }], enlace: 'catalogos' };
+    }
+    case 'proponer_tarifa': {
+      const body = {}, lineas = [];
+      let prev = null;
+      const tarifas = await sel('SELECT id, nombre, unidad, precio FROM nh_tarifas WHERE tenant_id=:t AND active ORDER BY nombre');
+      if (a.accion === 'cambio') {
+        const f0 = fold(a.tarifa); const c = f0 ? tarifas.filter((x) => fold(x.nombre).includes(f0)) : [];
+        if (c.length !== 1) return pregunta(c.length ? `¿Qué tarifa? ${nombres(c, (x) => x.nombre)}.` : `No encontré la tarifa «${a.tarifa || ''}».`);
+        prev = c[0];
+      } else if (!a.nombre || !a.unidad || !(Number(a.precio) > 0)) return pregunta('Para la tarifa necesito el nombre, la unidad (tonelada, viaje o día) y el precio.');
+      for (const k of ['nombre', 'material', 'origen', 'destino', 'unidad']) if (a[k]) body[k] = String(a[k]).slice(0, 200);
+      if (a.precio != null) { if (!(Number(a.precio) > 0 && Number(a.precio) < 1e7)) return pregunta('¿Cuál es el precio?'); body.precio = Math.round(Number(a.precio) * 100) / 100; }
+      if (a.obra) { const c = buscarObra(await obrasDe(ctx), a.obra); if (c.length !== 1) return pregunta(c.length ? `¿Qué obra? ${nombres(c, (o) => o.nombre)}.` : `No encontré la obra «${a.obra}».`); body.obra_id = c[0].id; lineas.push(`Solo para la obra: ${c[0].nombre}`); }
+      if (body.nombre) lineas.unshift(`Nombre: ${body.nombre}`);
+      if (body.precio != null) lineas.push(`Precio: ${pesos(body.precio)} por ${UN[body.unidad || (prev && prev.unidad)] || body.unidad}${prev ? ' (antes ' + pesos(prev.precio) + ')' : ''}`);
+      for (const k of ['material', 'origen', 'destino']) if (body[k]) lineas.push(`${k[0].toUpperCase() + k.slice(1)}: ${body[k]}`);
+      if (prev && !Object.keys(body).length) return pregunta(`¿Qué le cambio a ${prev.nombre}?`);
+      return { tipo: 'tarifa', titulo: prev ? `Cambiar la tarifa ${prev.nombre}` : `Dar de alta la tarifa ${body.nombre}`, lineas,
+        alertas: prev && body.precio != null ? ['Los viajes ya capturados conservan su precio; el nuevo aplica a los que se capturen después. El cambio queda en la bitácora con el precio anterior y el nuevo.'] : [],
+        pasos: [prev ? { method: 'PATCH', path: `/tarifas/${prev.id}`, body } : { method: 'POST', path: '/tarifas', body }], enlace: 'catalogos' };
+    }
+    case 'proponer_cerrar_nomina': {
+      const semana = await ctx.iniSem(fecha(a.semana) || hoy);
+      const [x] = await sel('SELECT COUNT(*)::int AS n, COUNT(*) FILTER (WHERE NOT cerrada)::int AS abiertas, COALESCE(SUM(total),0) AS s FROM nh_nomina WHERE tenant_id=:t AND semana=:s', { s: semana });
+      if (!x.n) return pregunta(`La nómina de la S${M.numeroSemana(semana)} aún no tiene renglones guardados. Captúrala en Nómina antes de cerrarla.`);
+      if (!x.abiertas) return pregunta(`La nómina de la S${M.numeroSemana(semana)} ya está cerrada.`);
+      return { tipo: 'cerrar_nomina', titulo: `Cerrar la nómina de la S${M.numeroSemana(semana)}`, lineas: [`Semana del ${fmtF(semana)} al ${fmtF(M.sumarDias(semana, 6))}`, `${x.abiertas} renglones por cerrar de ${x.n}`, `Total de la semana: ${pesos(x.s)}`],
+        alertas: ['Después de cerrarla ya no se puede cambiar.'], pasos: [{ method: 'POST', path: '/nomina/cerrar', body: { semana } }], enlace: 'nomina' };
     }
     case 'proponer_autorizar_diesel': {
       const w = ["tenant_id=:t", "categoria='diesel'", "origen='cfdi'", 'autorizado_at IS NULL', "estado<>'pagado'"], p = {};

@@ -130,6 +130,8 @@
     '.d2orb-row input::placeholder{color:rgba(255,255,255,.45)}',
     '.d2orb-row input:focus{outline:none;border-color:var(--d2orb-accent,#22d3ee)}',
     '.d2orb-row button{background:var(--d2orb-accent,#22d3ee);border:0;border-radius:999px;padding:10px 16px;color:#04121a;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit}',
+    '.d2orb-row .d2orb-clip{background:rgba(255,255,255,.12);color:#fff;padding:10px 12px;line-height:0;min-width:42px}',
+    '.d2orb-row .d2orb-clip:disabled{opacity:.5;cursor:default}',
     '.d2orb-end{width:calc(100% - 32px);margin:0 16px 14px;background:rgba(239,68,68,.16);border:1px solid rgba(239,68,68,.5);color:#fca5a5;border-radius:999px;padding:9px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;display:none}',
     '.d2orb-root.is-live .d2orb-end{display:block}',
     '.d2orb-foot{padding:0 16px 14px;font-size:10px;letter-spacing:.4px;color:rgba(255,255,255,.35);text-transform:uppercase}',
@@ -193,6 +195,10 @@
     // A host app's own brain: same-origin path only, never another host.
     var CHAT = /^\/(?!\/)[A-Za-z0-9\/_.-]{1,200}$/.test(d.chat || '') ? d.chat : '';
     var CHAT_HDR = /^([A-Za-z0-9-]{1,40}):\s*([ -~]{1,120})$/.exec(d.chatHeader || '');
+    // Opt-in: a same-origin path that accepts one file (multipart field "archivo") and answers like the chat
+    // ({reply, actions}). Unset = no paperclip, so every other orb is unchanged.
+    var ATTACH = /^\/(?!\/)[A-Za-z0-9\/_.-]{1,200}$/.test(d.attach || '') ? d.attach : '';
+    var ATTACH_ACCEPT = /^[A-Za-z0-9\/*.,+ -]{1,200}$/.test(d.attachAccept || '') ? d.attachAccept : 'image/*,application/pdf';
     var accent = d.accent || '#22d3ee';
     // Optional second colour of the ball, its ring and its glow. Unset keeps the
     // original cyan-to-violet orb, so every product that does not pass them is
@@ -240,7 +246,8 @@
         '</div>' +
         '<div class="d2orb-status" data-el="status"></div>' +
         '<div class="d2orb-cap" data-el="cap"></div>' +
-        '<div class="d2orb-row"><input data-el="input" type="text" autocomplete="off"><button data-el="send" type="button"></button></div>' +
+        '<div class="d2orb-row">' + (ATTACH ? '<button class="d2orb-clip" data-el="clip" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><input data-el="file" type="file" hidden>' : '') +
+          '<input data-el="input" type="text" autocomplete="off"><button data-el="send" type="button"></button></div>' +
         '<button class="d2orb-end" data-el="end" type="button"></button>' +
         '<div class="d2orb-foot">Powered by Digit2AI</div>' +
       '</div>' +
@@ -431,6 +438,14 @@
     }
 
     // ── Brain ──
+    // Page actions: the orb stays generic and only announces them; the host page decides.
+    function fireActions(data) {
+      if (!(data && Array.isArray(data.actions))) return;
+      data.actions.forEach(function (a) {
+        try { window.dispatchEvent(new CustomEvent('d2orb:action', { detail: { agent: AGENT, name: a.name, input: a.input || {} } })); } catch (e) { /* old browsers */ }
+      });
+      pageContext = extractPageText();
+    }
     function ask(text, onReply) {
       history.push({ role: 'user', content: text });
       setState('thinking');
@@ -465,12 +480,7 @@
           var reply = (data && data.reply) || T.trouble;
           history.push({ role: 'assistant', content: reply });
           // Page actions: the orb stays generic and only announces them; the host page decides.
-          if (data && Array.isArray(data.actions)) {
-            data.actions.forEach(function (a) {
-              try { window.dispatchEvent(new CustomEvent('d2orb:action', { detail: { agent: AGENT, name: a.name, input: a.input || {} } })); } catch (e) { /* old browsers */ }
-            });
-            pageContext = extractPageText();
-          }
+          fireActions(data);
           onReply(reply);
         })
         .catch(function () { onReply(T.trouble); });
@@ -628,6 +638,38 @@
       });
     }
 
+    function sendFile(file) {
+      if (!ATTACH || !file) return;
+      flushIntro();
+      var msg = (input.value || '').trim(); input.value = '';
+      var es = cfg.lang === 'es';
+      var shown = (es ? 'Archivo: ' : 'File: ') + String(file.name || '').slice(0, 80) + (msg ? ' · ' + msg : '');
+      if (!history.length) history.push({ role: 'assistant', content: withSaludo(cfg.greeting) });
+      unlockAudio(); setCap(shown, true); history.push({ role: 'user', content: shown }); setState('thinking');
+      var clip = $('clip'); if (clip) clip.disabled = true;
+      var fd = new FormData(); fd.append('archivo', file); fd.append('mensaje', msg); fd.append('messages', JSON.stringify(history.slice(-20)));
+      var hdrs = {}; if (CHAT_HDR) hdrs[CHAT_HDR[1]] = CHAT_HDR[2];
+      fetch(ATTACH, { method: 'POST', headers: hdrs, credentials: 'same-origin', body: fd })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          var reply = (data && data.reply) || T.trouble;
+          history.push({ role: 'assistant', content: reply });
+          fireActions(data);
+          setState('speaking'); setCap(reply, false);
+          speak(reply, function () { setState(live ? 'listening' : 'idle'); });
+        })
+        .catch(function () { setCap(T.trouble, false); setState('idle'); })
+        .then(function () { if (clip) clip.disabled = false; });
+    }
+    if (ATTACH) {
+      var clipBtn = $('clip'), fileIn = $('file');
+      fileIn.setAttribute('accept', ATTACH_ACCEPT);
+      var clipLbl = cfg.lang === 'es' ? 'Adjuntar un archivo' : 'Attach a file';
+      clipBtn.setAttribute('aria-label', clipLbl); clipBtn.title = clipLbl;
+      clipBtn.addEventListener('click', function () { fileIn.click(); });
+      fileIn.addEventListener('change', function () { var f = fileIn.files && fileIn.files[0]; if (f) sendFile(f); fileIn.value = ''; });
+    }
+
     // ── Wiring ──
     function open() {
       root.classList.add('is-open');
@@ -701,6 +743,15 @@
     // Public handle so a host page can open the orb from its own button.
     return {
       open: open, close: close,
+      /** Open the orb with a message FROM the agent (a host page's proactive notice). Spoken only if the voice is on. */
+      say: function (text) {
+        var t = String(text || '').trim().slice(0, 2000); if (!t) return;
+        root.classList.add('is-open');
+        if (!history.length) history.push({ role: 'assistant', content: withSaludo(cfg.greeting) });
+        history.push({ role: 'assistant', content: t });
+        setState('speaking'); setCap(t, false);
+        speak(t, function () { setState(live ? 'listening' : 'idle'); });
+      },
       /** Open the orb and send a typed question, as if the visitor typed it in the panel. */
       send: function (text) {
         var t = String(text || '').trim(); if (!t) return;

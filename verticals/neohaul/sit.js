@@ -777,7 +777,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
       ok('ordenes.js no escribe ni llega a un modelo', !/\b(INSERT|UPDATE|DELETE\s+FROM)\b/.test(osrc) && !/anthropic/i.test(osrc));
       ok('ninguna orden puede llamar un DELETE', ORD.PASOS_PERMITIDOS.every(([m]) => m !== 'DELETE') && !ORD.pasoPermitido({ method: 'DELETE', path: '/viajes/1' }));
       ok('una orden no cancela una factura', !ORD.pasoPermitido({ method: 'PATCH', path: '/facturas/1', body: { estado: 'cancelada' } }) && ORD.pasoPermitido({ method: 'PATCH', path: '/facturas/1', body: { estado: 'emitida', folio: 'A1' } }));
-      ok('una orden no llama rutas fuera de la lista (usuarios, tarifas)', !ORD.pasoPermitido({ method: 'POST', path: '/usuarios' }) && !ORD.pasoPermitido({ method: 'PATCH', path: '/tarifas/1' }));
+      ok('una orden no llama rutas fuera de la lista (usuarios, borrar tarifas, ajustes)', !ORD.pasoPermitido({ method: 'POST', path: '/usuarios' }) && !ORD.pasoPermitido({ method: 'PATCH', path: '/usuarios/1' }) && !ORD.pasoPermitido({ method: 'DELETE', path: '/tarifas/1' }) && !ORD.pasoPermitido({ method: 'PUT', path: '/ajustes/semana' }));
       ok('ninguna orden recibe empresa ni usuario', ORD.TOOLS.every((t) => !/tenant|user_id|usuario_id/.test(JSON.stringify(t.input_schema))));
       ok('el contador no recibe órdenes; la capturista no recibe las del director', ORD.toolsPara('contador').length === 0 && !ORD.toolsPara('capturista').some((t) => t.name === 'proponer_saldo_banco') && ORD.toolsPara('director').some((t) => t.name === 'proponer_saldo_banco'));
       const lista = [{ id: 1, unidad: 'RG-06-36-B (03)', placas: 'RG-06-36-B', propio: true, empresa: 'NeoHaul' }, { id: 2, unidad: 'TTS 03', placas: 'XX1', propio: false, empresa: 'TTS' }, { id: 3, unidad: 'RM-02-22-B (04)', placas: 'RM-02-22-B', propio: true, empresa: 'NeoHaul' }];
@@ -854,6 +854,68 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
       const chatA = await req('POST', '/dalia/chat', { cookie: capA, body: { messages: [{ role: 'user', content: 'buenos días' }] } });
       ok('el chat responde con actions (sin modelo: vacío) y el resumen fijo del día', chatA.status === 200 && Array.isArray(chatA.json.actions) && chatA.json.composed_by === 'heuristic');
       ok('el manual explica la foto a Dalia y los reportes', Object.keys(require('./src/manual').buscar('foto a dalia')).includes('dalia_foto') && Object.keys(require('./src/manual').buscar('reportes')).includes('reportes'));
+    }
+
+    console.log('\nDalia gerente: catálogos, nómina, archivos en el chat, reporte de cualquier pregunta, aviso proactivo');
+    {
+      const DL = require('./src/dalia'), ORD = require('./src/ordenes'), deps = router._daliaDeps();
+      const meCap = (await req('GET', '/auth/me', { cookie: capA })).json.user, meDir = (await req('GET', '/auth/me', { cookie: dirA })).json.user;
+      const cx = (rol, userId) => ({ tenant: A, rol, userId, D: deps, propuestas: [], reportes: [] });
+      ok('una ruta con archivo exige el archivo, y solo esas dos lo llevan', ORD.pasoPermitido({ method: 'POST', path: '/gastos/importar-pps', archivo: { file_id: 5 } }) && !ORD.pasoPermitido({ method: 'POST', path: '/gastos/importar-pps' }) && !ORD.pasoPermitido({ method: 'POST', path: '/gastos', archivo: { file_id: 5 } }));
+      const c1 = cx('capturista', meCap.id);
+      const pc = await DL._ejecutar('proponer_camion', { accion: 'alta', empresa: 'NeoHaul', numero: '09', placas: 'SIT-99-01-Z', chofer: 'Chofer SIT' }, c1);
+      ok('alta de camión: tarjeta con el chofer encontrado y nada creado todavía', pc.propuesta_lista && c1.propuestas[0].lineas.some((l) => /Chofer SIT/.test(l)) && !(await db.query("SELECT id FROM nh_trucks WHERE tenant_id=:t AND placas='SIT-99-01-Z'", { replacements: { t: A }, type: db.QueryTypes.SELECT })).length);
+      const cc1 = await req('POST', `/dalia/propuestas/${c1.propuestas[0].id}/confirmar`, { cookie: capA, body: {} });
+      const nt = (await db.query("SELECT unidad, propio, chofer_id FROM nh_trucks WHERE tenant_id=:t AND placas='SIT-99-01-Z'", { replacements: { t: A }, type: db.QueryTypes.SELECT }))[0];
+      ok('confirmado: el camión queda como los demás, propio y con su chofer', cc1.status === 200 && nt && nt.unidad === 'SIT-99-01-Z (09)' && nt.propio === true && nt.chofer_id === drv.id);
+      ok('la capturista no recibe la orden de tarifas', !!(await DL._ejecutar('proponer_tarifa', { accion: 'cambio', tarifa: 'Internos SIT', precio: 99 }, cx('capturista', meCap.id))).error);
+      const [vPrev] = await db.query("SELECT id, precio_unitario FROM nh_viajes WHERE tenant_id=:t AND tarifa_id=:ta ORDER BY id LIMIT 1", { replacements: { t: A, ta: tar22.id }, type: db.QueryTypes.SELECT });
+      const [taPrev] = await db.query('SELECT precio FROM nh_tarifas WHERE id=:id', { replacements: { id: tar22.id }, type: db.QueryTypes.SELECT });
+      const c2 = cx('director', meDir.id);
+      await DL._ejecutar('proponer_tarifa', { accion: 'cambio', tarifa: 'Internos SIT', precio: Number(taPrev.precio) + 1 }, c2);
+      const ct = await req('POST', `/dalia/propuestas/${c2.propuestas[0].id}/confirmar`, { cookie: dirA, body: {} });
+      const [taNew] = await db.query('SELECT precio FROM nh_tarifas WHERE id=:id', { replacements: { id: tar22.id }, type: db.QueryTypes.SELECT });
+      const [vAfter] = await db.query('SELECT precio_unitario FROM nh_viajes WHERE id=:id', { replacements: { id: vPrev.id }, type: db.QueryTypes.SELECT });
+      ok('el director cambia la tarifa por Dalia y los viajes viejos conservan su precio', ct.status === 200 && near(taNew.precio, Number(taPrev.precio) + 1) && near(vAfter.precio_unitario, vPrev.precio_unitario));
+      const c3 = cx('capturista', meCap.id);
+      ok('cerrar una nómina sin renglones: pregunta, no propone', !!(await DL._ejecutar('proponer_cerrar_nomina', { semana: '2031-06-05' }, c3)).necesito_saber);
+      const c4 = cx('capturista', meCap.id);
+      await DL._ejecutar('proponer_chofer', { accion: 'alta', nombre: 'Dalia SIT Chofer', telefono: '8112345678', salario_semanal: 2500 }, c4);
+      ok('alta de chofer por Dalia', (await req('POST', `/dalia/propuestas/${c4.propuestas[0].id}/confirmar`, { cookie: capA, body: {} })).status === 200 && (await db.query("SELECT telefono FROM nh_drivers WHERE tenant_id=:t AND nombre='Dalia SIT Chofer'", { replacements: { t: A }, type: db.QueryTypes.SELECT }))[0].telefono === '+528112345678');
+      // Un archivo de OTRA empresa en una propuesta: la ruta no lo encuentra y no se importa nada.
+      const [[fB]] = await db.query("INSERT INTO nh_files (tenant_id,kind,filename,mime,size,data) VALUES (:t,'otro','x.csv','text/csv',3,:d) RETURNING id", { replacements: { t: B, d: Buffer.from('a,b') } });
+      const gB = await deps.guardarPropuesta(A, meCap.id, { tipo: 'pps', titulo: 't', pasos: [{ method: 'POST', path: '/gastos/importar-pps', archivo: { file_id: fB.id }, body: {} }] });
+      const cB = await req('POST', `/dalia/propuestas/${gB.id}/confirmar`, { cookie: capA, body: {} });
+      ok('el archivo de otra empresa no se usa', cB.status === 409 && cB.json.error === 'file_not_found');
+      // El clip del chat: la PPS se reconoce por su contenido y se vuelve tarjeta; no se importa hasta confirmar.
+      const ppsD = ppsBuf([[1, '', '', '', '', 1234.5, '', 1234.5], H, filaPps(1, 'DS-1', 46380, 1234.5, 'DALIA SIT PROVEEDOR', 1234.5)]);
+      const ar = await req('POST', '/dalia/archivo', { cookie: capA, raw: multipart({ mensaje: '' }, 'archivo', { name: 'cualquier-nombre.xlsx', type: 'application/octet-stream', data: ppsD }) });
+      const card = ar.json && ar.json.actions && ar.json.actions[0];
+      ok('PPS en el chat: tarjeta, sin importar todavía', ar.status === 200 && card && card.input.tipo === 'pps' && !(await db.query("SELECT id FROM nh_gastos WHERE tenant_id=:t AND proveedor='DALIA SIT PROVEEDOR'", { replacements: { t: A }, type: db.QueryTypes.SELECT })).length);
+      const ca = await req('POST', `/dalia/propuestas/${card.input.id}/confirmar`, { cookie: capA, body: {} });
+      ok('al confirmar, la PPS se importa por su propia ruta', ca.status === 200 && (await db.query("SELECT saldo FROM nh_gastos WHERE tenant_id=:t AND proveedor='DALIA SIT PROVEEDOR'", { replacements: { t: A }, type: db.QueryTypes.SELECT })).length === 1);
+      const pla = Buffer.from('Fecha,Boleta,Toneladas\n05/03/2031,PL-77,10\n');
+      const cr = await req('POST', '/dalia/archivo', { cookie: capA, raw: multipart({}, 'archivo', { name: 'planta.csv', type: 'text/csv', data: pla }) });
+      ok('Excel de la planta en el chat: cruce en el momento, sin tarjeta y sin cambiar nada', cr.status === 200 && cr.json.cruce && cr.json.cruce.solo_planta === 1 && (cr.json.actions || []).length === 0);
+      const raro = await req('POST', '/dalia/archivo', { cookie: capA, raw: multipart({}, 'archivo', { name: 'x.bin', type: 'application/octet-stream', data: Buffer.from([0, 1, 2, 3, 0, 9, 9, 9, 9, 9, 9, 9, 9]) }) });
+      ok('un archivo que no reconoce: lo dice, no inventa', raro.status === 200 && /No reconozco/.test(raro.json.reply));
+      ok('la contadora no sube archivos a Dalia (solo lectura)', (await req('POST', '/dalia/archivo', { cookie: conA, raw: multipart({}, 'archivo', { name: 'planta.csv', type: 'text/csv', data: pla }) })).status === 403);
+      // Reporte de cualquier pregunta (motor de Forzza sobre las tablas de NeoHaul): las cifras salen de los datos.
+      const rl = await req('POST', '/reportes', { cookie: conA, body: { plantilla: 'libre', peticion: 'importe de viajes por obra de marzo 2031' } });
+      const [sumM] = await db.query("SELECT COALESCE(SUM(importe),0) AS s FROM nh_viajes WHERE tenant_id=:t AND fecha BETWEEN '2031-03-01' AND '2031-03-31'", { replacements: { t: A }, type: db.QueryTypes.SELECT });
+      const totLibre = rl.json && rl.json.consultas ? Math.max(...Object.values(rl.json.consultas).flatMap((c) => Object.values(c.totales || {}).filter((v) => typeof v === 'number'))) : null;
+      ok('reporte libre: entiende la pregunta y el total sale de los viajes', rl.status === 201 && rl.json.libre === true && near(totLibre, sumM.s), JSON.stringify(rl.json && (rl.json.error || rl.json.entendido)) + ' ' + totLibre + ' vs ' + sumM.s);
+      ok('reporte libre: B no lo abre', (await req('GET', '/reportes/' + (rl.json && rl.json.id), { cookie: dirB })).status === 404);
+      const rx = await req('POST', '/reportes', { cookie: capA, body: { plantilla: 'libre', peticion: 'zzzz qqqq wwww' } });
+      ok('reporte libre: si no entiende, dice qué faltó (no inventa)', rx.status === 400 && rx.json.error === 'no_entendi' && !!rx.json.mensaje);
+      const cR = cx('director', meDir.id);
+      const dr2 = await DL._ejecutar('reporte_libre', { peticion: 'gastos por categoría de 2031' }, cR);
+      ok('Dalia arma un reporte de cualquier pregunta y queda en Mis reportes', !!dr2.reporte_guardado && cR.reportes.length === 1 && /categor/i.test(dr2.titulo + dr2.como_lo_entendi), JSON.stringify(dr2).slice(0, 300));
+      const orb = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'embed', 'voice-orb.js'), 'utf8');
+      ok('el clip del orbe es opcional (sin data-attach no aparece) y solo a una ruta del mismo sitio', /ATTACH \? '<button class="d2orb-clip"/.test(orb) && /var ATTACH = \/\^\\\/\(\?!\\\/\)/.test(orb));
+      ok('el orbe tiene say() para que Dalia hable primero', /say: function \(text\)/.test(orb));
+      const appJ = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+      ok('el aviso de Dalia sale una vez por sesión y solo con pendientes de atención', /nh_aviso_dalia/.test(appJ) && /nivel === 'atencion'/.test(appJ));
     }
   } catch (e) {
     ok('sin excepciones', false, e && (e.stack || e.message));

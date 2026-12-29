@@ -2010,8 +2010,58 @@ async function reporteDe(tenant, plantilla, p) {
   out.columnas = out.columnas.map(([k, l, tipo]) => ({ k, l, tipo: tipo || 'texto' }));
   return out;
 }
+/* Reporte de cualquier pregunta: el motor de Forzza (intencion.js + recetas.js + consulta.js, puros) sobre las tablas de NeoHaul.
+   El código entiende la pregunta y calcula; ningún modelo escribe una cifra. Si no se entiende, se dice qué faltó. */
+const FZI = require('../../forzza/src/intencion'), FZR = require('../../forzza/src/recetas'), FZC = require('../../forzza/src/consulta');
+async function fuentesNeoHaul(tenant) {
+  const r = { t: tenant, d: M.sumarDias(hoyMx(), -400) };
+  const tabla = (cols, filas) => ({ columnas: cols.map(([nombre, tipo]) => ({ nombre, tipo })), filas });
+  const n = (v) => (v == null ? null : Number(v)), f = (v) => (v ? String(v).slice(0, 10) : null), t = (v) => (v == null || v === '' ? null : String(v));
+  const vj = await sel(`SELECT v.fecha, o.nombre AS obra, c.nombre AS cliente, k.unidad AS camion, k.empresa, dr.nombre AS chofer, ta.material, ta.nombre AS tarifa, pl.nombre AS planta, v.estado,
+      CASE WHEN v.estimacion_id IS NULL THEN 'sin estimar' ELSE 'estimado' END AS estimacion, v.ticket_no, v.cantidad, v.unidad, v.importe
+    FROM nh_viajes v JOIN nh_obras o ON o.id=v.obra_id AND o.tenant_id=v.tenant_id JOIN nh_clients c ON c.id=o.client_id AND c.tenant_id=o.tenant_id JOIN nh_tarifas ta ON ta.id=v.tarifa_id AND ta.tenant_id=v.tenant_id
+    LEFT JOIN nh_trucks k ON k.id=v.truck_id AND k.tenant_id=v.tenant_id LEFT JOIN nh_drivers dr ON dr.id=v.driver_id AND dr.tenant_id=v.tenant_id LEFT JOIN nh_plantas pl ON pl.id=v.planta_id AND pl.tenant_id=v.tenant_id
+    WHERE v.tenant_id=:t AND v.fecha>=:d ORDER BY v.fecha LIMIT 20000`, r);
+  const gs = await sel(`SELECT g.fecha, g.proveedor, g.categoria, g.concepto, k.unidad AS camion, o.nombre AS obra, g.estado, g.pago, g.total, g.saldo FROM nh_gastos g
+    LEFT JOIN nh_trucks k ON k.id=g.truck_id AND k.tenant_id=g.tenant_id LEFT JOIN nh_obras o ON o.id=g.obra_id AND o.tenant_id=g.tenant_id WHERE g.tenant_id=:t AND g.fecha>=:d ORDER BY g.fecha LIMIT 20000`, r);
+  const fa = await sel(`SELECT fa.fecha_requisicion, c.nombre AS cliente, o.nombre AS obra, fa.estado, fa.folio, fa.subtotal, fa.iva, fa.retencion, fa.total FROM nh_facturas fa
+    JOIN nh_clients c ON c.id=fa.client_id AND c.tenant_id=fa.tenant_id LEFT JOIN nh_obras o ON o.id=fa.obra_id AND o.tenant_id=fa.tenant_id WHERE fa.tenant_id=:t AND fa.fecha_requisicion>=:d ORDER BY 1 LIMIT 20000`, r);
+  const di = await sel(`SELECT COALESCE(cg.fecha, g.fecha) AS fecha, COALESCE(k.unidad,'sin camión') AS camion, g.proveedor, cg.producto, cg.litros, cg.total FROM nh_diesel_cargas cg
+    JOIN nh_gastos g ON g.id=cg.gasto_id AND g.tenant_id=cg.tenant_id LEFT JOIN nh_trucks k ON k.id=cg.truck_id AND k.tenant_id=cg.tenant_id WHERE cg.tenant_id=:t AND COALESCE(cg.fecha, g.fecha)>=:d ORDER BY 1 LIMIT 20000`, r).catch(() => []);
+  const no = await sel(`SELECT n.semana, d.nombre, d.puesto, n.salario, n.comision, n.total FROM nh_nomina n JOIN nh_drivers d ON d.id=n.driver_id AND d.tenant_id=n.tenant_id WHERE n.tenant_id=:t AND n.semana>=:d ORDER BY 1 LIMIT 20000`, r);
+  return [
+    { nombre: 'viajes', tabla: tabla([['Fecha', 'fecha'], ['Obra', 'texto'], ['Cliente', 'texto'], ['Camión', 'texto'], ['Empresa del camión', 'texto'], ['Chofer', 'texto'], ['Material', 'texto'], ['Tarifa', 'texto'], ['Planta', 'texto'], ['Estado', 'texto'], ['Estimación', 'texto'], ['Boleta', 'texto'], ['Cantidad', 'numero'], ['Unidad', 'texto'], ['Importe', 'numero']],
+      vj.map((x) => [f(x.fecha), t(x.obra), t(x.cliente), t(x.camion), t(x.empresa), t(x.chofer), t(x.material), t(x.tarifa), t(x.planta), t(x.estado), x.estimacion, t(x.ticket_no), n(x.cantidad), t(x.unidad), n(x.importe)])) },
+    { nombre: 'gastos', tabla: tabla([['Fecha', 'fecha'], ['Proveedor', 'texto'], ['Categoría', 'texto'], ['Concepto', 'texto'], ['Camión', 'texto'], ['Obra', 'texto'], ['Estado', 'texto'], ['Forma de pago', 'texto'], ['Total', 'numero'], ['Saldo', 'numero']],
+      gs.map((x) => [f(x.fecha), t(x.proveedor), t(x.categoria), t(x.concepto), t(x.camion), t(x.obra), t(x.estado), x.pago === 'caja_chica' ? 'caja chica' : 'crédito', n(x.total), n(x.saldo)])) },
+    { nombre: 'facturas', tabla: tabla([['Fecha', 'fecha'], ['Cliente', 'texto'], ['Obra', 'texto'], ['Estado', 'texto'], ['Folio', 'texto'], ['Subtotal', 'numero'], ['IVA', 'numero'], ['Retención', 'numero'], ['Total', 'numero']],
+      fa.map((x) => [f(x.fecha_requisicion), t(x.cliente), t(x.obra), t(x.estado), t(x.folio), n(x.subtotal), n(x.iva), n(x.retencion), n(x.total)])) },
+    { nombre: 'diesel', tabla: tabla([['Fecha', 'fecha'], ['Camión', 'texto'], ['Proveedor', 'texto'], ['Producto', 'texto'], ['Litros', 'numero'], ['Total', 'numero']],
+      di.map((x) => [f(x.fecha), t(x.camion), t(x.proveedor), t(x.producto), n(x.litros), n(x.total)])) },
+    { nombre: 'nomina', tabla: tabla([['Fecha', 'fecha'], ['Persona', 'texto'], ['Puesto', 'texto'], ['Salario', 'numero'], ['Comisión', 'numero'], ['Total', 'numero']],
+      no.map((x) => [f(x.semana), t(x.nombre), t(x.puesto), n(x.salario), n(x.comision), n(x.total)])) }
+  ];
+}
+async function reporteLibre(tenant, peticion) {
+  const q = str(peticion, 500);
+  if (q.length < 4) return { error: 'falta_peticion' };
+  const fuentes = await fuentesNeoHaul(tenant);
+  const it = FZI.interpretar(q, fuentes, { hoy: hoyMx() });
+  const entendido = it.entendido && typeof it.entendido === 'object' ? it.entendido.texto : it.entendido;
+  if (it.confianza === 'baja') return { error: 'no_entendi', entendido, ignorado: it.ignorado, mensaje: 'No entendí qué medir o de qué datos. Prueba así: «importe de viajes por obra de noviembre», «gastos por categoría de este mes», «litros de diésel por camión de la semana pasada».' };
+  const out = FZR.construir(it.plan, fuentes, FZC.consultar, { notas: it.notas });
+  if (out.error) return { error: out.error, mensaje: out.mensaje, entendido };
+  const consultas = {};
+  for (const [k, c] of Object.entries(out.consultas)) consultas[k] = { columnas: c.columnas, filas: c.filas, totales: c.totales };
+  let rep = { libre: true, plantilla: 'libre', titulo: out.reporte.titulo, resumen: out.reporte.resumen, secciones: out.reporte.secciones, consultas,
+    entendido: entendido ? entendido.replace(/\bventas\b/g, 'importe de viajes') : entendido, ignorado: it.ignorado, confianza: it.confianza, params: { peticion: q } };
+  // En NeoHaul los viajes son lo que se cobra: el motor de Forzza los llama «ventas»; aquí se dice «importe de viajes».
+  // Se cambia en TODO el objeto a la vez, para que los indicadores sigan apuntando a la misma columna.
+  if (it.plan && it.plan.fuente === 'viajes') rep = JSON.parse(JSON.stringify(rep).replace(/\bVentas\b/g, 'Importe de viajes').replace(/\bventas\b/g, 'importe de viajes'));
+  return rep;
+}
 async function guardarReporte(tenant, userId, plantilla, p, via) {
-  const rep = await reporteDe(tenant, plantilla, p || {});
+  const rep = plantilla === 'libre' || (!plantilla && p && p.peticion) ? await reporteLibre(tenant, p && p.peticion) : await reporteDe(tenant, plantilla, p || {});
   if (rep.error) return rep;
   const [r] = await exec('INSERT INTO nh_reportes (tenant_id,user_id,plantilla,titulo,params,datos,via) VALUES (:t,:u,:p,:ti,:pa,:d,:v) RETURNING id, created_at',
     { t: tenant, u: userId || null, p: plantilla, ti: str(rep.titulo, 300), pa: JSON.stringify(rep.params), d: JSON.stringify(rep), v: via === 'dalia' ? 'dalia' : 'pantalla' });
@@ -2026,7 +2076,7 @@ api.post('/reportes', async (req, res) => {
   const k = 'rep|' + req.user.id;
   if (tooMany(k, 60)) return res.status(429).json({ error: 'too_many' });
   noteAttempt(k);
-  const r = await guardarReporte(req.tenant, req.user.id, String(b.plantilla || ''), b, 'pantalla');
+  const r = await guardarReporte(req.tenant, req.user.id, String(b.plantilla || (b.peticion ? 'libre' : '')), b, 'pantalla');
   if (r.error) return res.status(r.error === 'obra_not_found' ? 404 : 400).json(r);
   audit(req, 'reporte', `${r.id} ${b.plantilla}`);
   res.status(201).json(r);
@@ -2048,11 +2098,21 @@ async function guardarPropuesta(tenant, userId, p) {
   return { id, expira_en_minutos: PROP_MIN };
 }
 /** Llama la ruta de la pantalla en este mismo servidor, con la cookie de la persona: mismos permisos y validaciones. */
-function llamarRuta(req, paso) {
+async function llamarRuta(req, paso) {
+  let data, tipo;
+  if (paso.archivo) {
+    // El archivo se subió en la conversación y quedó guardado en nh_files de ESTA empresa; aquí se vuelve a mandar tal cual.
+    const f = await one('SELECT filename, mime, data FROM nh_files WHERE id=:id AND tenant_id=:t', { id: paso.archivo.file_id, t: req.tenant });
+    if (!f) return { status: 404, json: { error: 'file_not_found' } };
+    const b = '----dalia' + crypto.randomBytes(8).toString('hex'), parts = [];
+    for (const [k, v] of Object.entries(paso.body || {})) parts.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+    const nombre = String(f.filename || 'archivo').replace(/[^\w.\- ]+/g, '_').slice(0, 120);
+    parts.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="archivo"; filename="${nombre}"\r\nContent-Type: ${f.mime}\r\n\r\n`), f.data, Buffer.from(`\r\n--${b}--\r\n`));
+    data = Buffer.concat(parts); tipo = 'multipart/form-data; boundary=' + b;
+  } else { data = Buffer.from(JSON.stringify(paso.body || {})); tipo = 'application/json'; }
   return new Promise((resolve) => {
-    const data = JSON.stringify(paso.body || {});
     const r = http.request({ host: '127.0.0.1', port: req.socket.localPort, path: req.baseUrl + paso.path, method: paso.method,
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), Cookie: req.headers.cookie || '', 'X-NeoHaul': '1', 'X-NeoHaul-Via': 'dalia' } }, (res) => {
+      headers: { 'Content-Type': tipo, 'Content-Length': data.length, Cookie: req.headers.cookie || '', 'X-NeoHaul': '1', 'X-NeoHaul-Via': 'dalia' } }, (res) => {
       const ch = []; res.on('data', (c) => ch.push(c));
       res.on('end', () => { let j = null; try { j = JSON.parse(Buffer.concat(ch).toString()); } catch (_) {} resolve({ status: res.statusCode, json: j }); });
     });
@@ -2103,13 +2163,8 @@ const tarjeta = (prop, guardada) => ({ id: guardada.id, tipo: prop.tipo, titulo:
 
 /* ── foto a Dalia: boleta y/o remisión -> propuesta de viaje. No crea nada hasta que la persona confirma. ── */
 const fotoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 2 } });
-api.post('/dalia/foto', fotoUpload.fields([{ name: 'boleta', maxCount: 1 }, { name: 'remision', maxCount: 1 }]), async (req, res) => {
-  const fb = req.files && req.files.boleta && req.files.boleta[0], fr = req.files && req.files.remision && req.files.remision[0];
-  if (!fb && !fr) return res.status(400).json({ error: 'falta_foto' });
-  const files = {}; let boleta = null, remision = null;
-  if (fb) { const f = await storeFile(req, 'ticket', fb); if (f.error) return res.status(f.status).json({ error: f.error }); files.boleta = f.id; boleta = cleanOcr(f.mime === 'image/jpeg' ? await llm.leerTicket(f.buffer) : null); }
-  if (fr) { const f = await storeFile(req, 'remision', fr); if (f.error) return res.status(f.status).json({ error: f.error }); files.remision = f.id; remision = D.cleanRemision(f.mime === 'image/jpeg' ? await llm.leerRemision(f.buffer) : null); }
-  if (!boleta && !remision) return res.json({ leido: false, mensaje: llm.aiEnabled() ? 'No pude leer la foto. Tómala de frente y con buena luz, o captura el viaje en Viajes.' : 'La lectura de fotos no está activa. Captura el viaje en Viajes; la foto ya quedó guardada.', files });
+/** Propuesta de viaje desde fotos ya guardadas (boleta y/o remisión). Puro armado; no crea nada. */
+async function propuestaViaje(req, files, boleta, remision) {
   const t = { t: req.tenant };
   const cat = { trucks: await sel('SELECT id, unidad, placas, empresa, chofer_id, active FROM nh_trucks WHERE tenant_id=:t', t), obras: await sel('SELECT id, nombre, clave, active FROM nh_obras WHERE tenant_id=:t', t),
     drivers: await sel('SELECT id, nombre, active FROM nh_drivers WHERE tenant_id=:t', t), tarifas: await sel('SELECT id, nombre, material, planta_id, obra_id, unidad, precio, active FROM nh_tarifas WHERE tenant_id=:t AND active', t) };
@@ -2120,10 +2175,106 @@ api.post('/dalia/foto', fotoUpload.fields([{ name: 'boleta', maxCount: 1 }, { na
     const dup = await one('SELECT id FROM nh_viajes WHERE tenant_id=:t AND vale_no=:n', { t: req.tenant, n: prop.pasos[0].body.vale_no });
     if (dup) prop.alertas.unshift(`El vale ${prop.pasos[0].body.vale_no} ya está registrado (viaje ${dup.id}): sería el mismo viaje cobrado dos veces. No lo confirmes.`);
   }
+  return prop;
+}
+api.post('/dalia/foto', fotoUpload.fields([{ name: 'boleta', maxCount: 1 }, { name: 'remision', maxCount: 1 }]), async (req, res) => {
+  const fb = req.files && req.files.boleta && req.files.boleta[0], fr = req.files && req.files.remision && req.files.remision[0];
+  if (!fb && !fr) return res.status(400).json({ error: 'falta_foto' });
+  const files = {}; let boleta = null, remision = null;
+  if (fb) { const f = await storeFile(req, 'ticket', fb); if (f.error) return res.status(f.status).json({ error: f.error }); files.boleta = f.id; boleta = cleanOcr(f.mime === 'image/jpeg' ? await llm.leerTicket(f.buffer) : null); }
+  if (fr) { const f = await storeFile(req, 'remision', fr); if (f.error) return res.status(f.status).json({ error: f.error }); files.remision = f.id; remision = D.cleanRemision(f.mime === 'image/jpeg' ? await llm.leerRemision(f.buffer) : null); }
+  if (!boleta && !remision) return res.json({ leido: false, mensaje: llm.aiEnabled() ? 'No pude leer la foto. Tómala de frente y con buena luz, o captura el viaje en Viajes.' : 'La lectura de fotos no está activa. Captura el viaje en Viajes; la foto ya quedó guardada.', files });
+  const prop = await propuestaViaje(req, files, boleta, remision);
   const g = await guardarPropuesta(req.tenant, req.user.id, prop);
   if (g.error) return res.status(400).json(g);
   audit(req, 'dalia_foto', `${fb ? 'boleta' : ''}${fb && fr ? '+' : ''}${fr ? 'remision' : ''}`);
   res.json({ leido: true, propuesta: tarjeta(prop, g) });
+});
+
+/* ── un archivo en la conversación con Dalia: ella decide qué es por su contenido, nunca por el nombre ──
+   foto -> viaje (boleta o remisión) · PDF/XML del CFDI -> factura de diésel · Excel con NUM FACT/PROVEEDOR -> PPS ·
+   Excel con Fecha/Boleta/Toneladas -> cruce con la planta (solo lectura, se contesta en el momento).
+   Lo que escribe se vuelve tarjeta; nada se guarda en la operación sin el Confirmar de la persona. */
+const archivoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE, files: 1, fields: 4, fieldSize: 200 * 1024 } });
+async function guardarArchivoCrudo(req, kind, file, mime) {
+  const [r] = await exec('INSERT INTO nh_files (tenant_id,kind,filename,mime,size,data,uploaded_by) VALUES (:t,:k,:f,:m,:s,:d,:u) RETURNING id',
+    { t: req.tenant, k: kind, f: str(file.originalname, 200) || null, m: mime, s: file.buffer.length, d: file.buffer, u: req.user.id });
+  return r[0].id;
+}
+const pesoTxt = (n) => M.pesos(n);
+api.post('/dalia/archivo', archivoUpload.single('archivo'), async (req, res) => {
+  const f = req.file, msg = str(req.body && req.body.mensaje, 300);
+  const responde = (reply, extra) => res.json({ reply, source: 'rules', composed_by: 'archivo', actions: [], ...(extra || {}) });
+  if (!f) return res.status(400).json({ error: 'falta_archivo', reply: 'No me llegó el archivo.' });
+  const type = sniff(f.buffer), isText = !type && !f.buffer.slice(0, 4096).includes(0);
+  const conTarjeta = async (prop, texto) => {
+    const g = await guardarPropuesta(req.tenant, req.user.id, prop);
+    if (g.error) return responde('No pude preparar la tarjeta para ese archivo.');
+    audit(req, 'dalia_archivo', `${prop.tipo} ${str(f.originalname, 80)}`);
+    return res.json({ reply: texto, source: 'rules', composed_by: 'archivo', actions: [{ name: 'neohaul_propuesta', input: tarjeta(prop, g) }] });
+  };
+  // Fotos: boleta o remisión. Si el mensaje dice remisión se lee como remisión; si no, como boleta, y si la boleta sale vacía, como remisión.
+  if (type && type.startsWith('image/')) {
+    const sf = await storeFile(req, /remisi/i.test(msg) ? 'remision' : 'ticket', f);
+    if (sf.error) return res.status(sf.status).json({ error: sf.error, reply: sf.error === 'heic' ? 'La foto está en formato HEIC. En el iPhone: Ajustes > Cámara > Formatos > Más compatible.' : 'No pude abrir esa imagen.' });
+    if (!llm.aiEnabled()) return responde('La lectura de fotos no está activa ahora. La foto quedó guardada; captura el viaje en Viajes.');
+    let boleta = null, remision = null, files = {};
+    if (/remisi/i.test(msg)) { remision = D.cleanRemision(await llm.leerRemision(sf.buffer)); files.remision = sf.id; }
+    else {
+      boleta = cleanOcr(await llm.leerTicket(sf.buffer));
+      if (!boleta || (boleta.toneladas == null && !boleta.vale_no && !boleta.ticket_no)) { const r2 = D.cleanRemision(await llm.leerRemision(sf.buffer)); if (r2 && (r2.folio || r2.unidad || r2.placas)) { remision = r2; boleta = null; files.remision = sf.id; } }
+      if (boleta) files.boleta = sf.id;
+    }
+    if (!boleta && !remision) return responde('No pude leer la foto. Tómala de frente y con buena luz, o captura el viaje en Viajes.');
+    const prop = await propuestaViaje(req, files, boleta, remision);
+    return conTarjeta(prop, `Leí la ${boleta ? 'boleta' : 'remisión'}. Te preparé el viaje: revisa la tarjeta${prop.alertas.length ? ' (tiene avisos)' : ''} y toca Confirmar si está bien.`);
+  }
+  // Factura de la gasolinera (CFDI en PDF o XML).
+  const esXml = isText && /<\s*(\w+:)?Comprobante\b/.test(f.buffer.slice(0, 20000).toString('utf8'));
+  if (type === 'application/pdf' || esXml) {
+    let doc;
+    if (esXml) { if (/<!DOCTYPE|<!ENTITY/i.test(f.buffer.toString('utf8'))) return responde('Ese XML no es un CFDI válido.'); doc = D.dieselFromXml(f.buffer.toString('utf8')); }
+    else { const p = await parsePdf(f.buffer); if (p.error || typeof p.text !== 'string') return responde('No pude leer ese PDF. Si es la factura de la gasolinera, súbela en Gastos y diésel.'); doc = D.dieselFromPdfText(p.text); }
+    if (doc.error || !doc.cargas || !doc.cargas.length) return responde('Ese PDF no parece una factura de combustible con cargas. Por ahora en la conversación leo boletas, remisiones, facturas de diésel, la PPS y el Excel de la planta.');
+    if (!canAdmin(req) && req.user.role !== 'capturista') return responde('Tu cuenta no puede importar facturas.');
+    const fid = await guardarArchivoCrudo(req, 'factura', f, esXml ? 'application/xml' : 'application/pdf');
+    const litros = Number(doc.litros) || doc.cargas.reduce((x, c) => x + (Number(c.litros) || 0), 0);
+    const al = [];
+    if (!doc.cuadra) al.push('Las cargas no suman el total de la factura: el sistema no la va a importar.');
+    if (doc.repetidas && doc.repetidas.length) al.push('La factura trae folios de despacho repetidos: el sistema no la va a importar.');
+    return conTarjeta({ tipo: 'diesel', titulo: `Importar la factura de diésel ${doc.folio || ''} de ${doc.proveedor || 'la gasolinera'}`.trim(),
+      lineas: [`Fecha: ${doc.fecha || 'sin fecha'}`, `${doc.cargas.length} cargas, ${Math.round(litros * 1000) / 1000} litros`, `Total: ${pesoTxt(doc.total)}`, 'Después asigna cada carga a su camión en Gastos y diésel'],
+      alertas: al, pasos: [{ method: 'POST', path: '/diesel/importar', archivo: { file_id: fid }, body: {} }], enlace: 'gastos' },
+      `Es la factura de diésel ${doc.folio || ''}: ${doc.cargas.length} cargas por ${pesoTxt(doc.total)}. Revisa la tarjeta y toca Confirmar para importarla.`);
+  }
+  // Excel o CSV: la PPS o el Excel de viajes de la planta.
+  if (type === 'application/zip' || isText) {
+    const parsed = await parseSheet(f.buffer);
+    if (parsed.error) return responde('No pude leer ese archivo de Excel.');
+    const pps = D.parsePps(parsed.rows);
+    if (!pps.error && pps.filas && pps.filas.length) {
+      const fid = await guardarArchivoCrudo(req, 'otro', f, type === 'application/zip' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv');
+      const saldo = pps.resumen && pps.resumen.saldo != null ? Number(pps.resumen.saldo) : M.sum(pps.filas.map((x) => x.saldo || 0));
+      return conTarjeta({ tipo: 'pps', titulo: 'Importar la PPS (propuesta de pagos)', lineas: [`${pps.filas.length} facturas`, `Saldo que se debe: ${pesoTxt(saldo)}`, pps.control ? `Cuadra con sus totales: ${pps.control.cuadra ? 'sí' : 'NO'}` : null,
+        'Las facturas que ya existen se actualizan; las que ya no vienen se reportan, nunca se marcan pagadas solas'].filter(Boolean),
+        alertas: pps.control && !pps.control.cuadra ? ['Lo que leí no suma lo que dice el renglón de totales del archivo. Revisa la PPS antes de confirmar.'] : [],
+        pasos: [{ method: 'POST', path: '/gastos/importar-pps', archivo: { file_id: fid }, body: {} }], enlace: 'gastos' },
+        `Es la PPS: ${pps.filas.length} facturas por ${pesoTxt(saldo)}. Revisa la tarjeta y toca Confirmar para importarla.`);
+    }
+    const pl = D.filasPlanta(parsed.rows);
+    if (!pl.error && pl.filas.length) {
+      const fechas = pl.filas.map((x) => x.fecha).sort(), desde = fechas[0], hasta = fechas[fechas.length - 1];
+      if (M.sumarDias(desde, 62) < hasta) return responde('Ese Excel abarca más de dos meses; mándamelo por semanas o por mes.');
+      const viajes = await sel(`${VIAJE_SQL} WHERE v.tenant_id=:t AND v.fecha BETWEEN :d AND :h ORDER BY v.fecha, v.id`, { t: req.tenant, d: desde, h: hasta });
+      const c = D.cruzarViajes(pl.filas, viajes);
+      audit(req, 'cruce_planta', `vía Dalia ${desde} a ${hasta}: ${c.coinciden.length} iguales, ${c.diferencias.length} con diferencia, ${c.solo_planta.length} solo planta, ${c.solo_neohaul.length} solo NeoHaul`);
+      const ej = (xs) => xs.slice(0, 4).map((x) => x.boleta || x.ticket_no || (x.planta && x.planta.boleta) || (x.neohaul && x.neohaul.ticket_no)).filter(Boolean).join(', ');
+      return responde(`Crucé el Excel de la planta del ${desde.split('-').reverse().join('/')} al ${hasta.split('-').reverse().join('/')} (${pl.filas.length} renglones) contra los viajes de NeoHaul: ${c.coinciden.length} coinciden, ${c.diferencias.length} con diferencia${c.diferencias.length ? ' (' + ej(c.diferencias) + ')' : ''}, ${c.solo_planta.length} solo en la planta${c.solo_planta.length ? ' (' + ej(c.solo_planta) + ')' : ''} y ${c.solo_neohaul.length} solo en NeoHaul. No cambié nada; el detalle está en Viajes, botón Cruzar con el Excel de planta.`,
+        { cruce: { desde, hasta, coinciden: c.coinciden.length, diferencias: c.diferencias.length, solo_planta: c.solo_planta.length, solo_neohaul: c.solo_neohaul.length } });
+    }
+    return responde('No reconocí ese Excel. En la conversación leo la PPS (columnas NUM FACT y PROVEEDOR) y el Excel de viajes de la planta (Fecha, Boleta y Toneladas).');
+  }
+  return responde('No reconozco ese tipo de archivo. Mándame una foto (boleta o remisión), el PDF o XML de la factura de diésel, la PPS o el Excel de la planta.');
 });
 
 api.get('/dalia/resumen', async (req, res) => res.json(await resumenDelDia(req.tenant, req.user.role)));

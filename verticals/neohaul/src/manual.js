@@ -109,17 +109,18 @@ const MANUAL = {
   tablas: { titulo: 'Ordenar y filtrar tablas', normalmente: 'todos', palabras: ['ordenar', 'filtrar', 'buscar en la tabla', 'sortear'],
     pasos: ['En cualquier tabla, un clic en el encabezado de una columna ordena; otro clic invierte el orden.', 'Arriba de cada tabla, "Filtrar…" busca en todas las columnas o en la que elijas.'] },
   dalia_ordenes: { titulo: 'Pedirle a Dalia que haga algo', normalmente: 'Captura, Administrador y Director (el contador solo pregunta)', palabras: ['dalia', 'orden', 'que lo haga', 'hazlo', 'confirma', 'asigna', 'registra', 'anota', 'arma la estimacion', 'tarjeta'],
-    pasos: ['Escríbele a Dalia lo que quieres en tus palabras: «confirma los viajes de ayer», «asigna el 03 y el 05 al pedido de Santiago», «arma la estimación de N18 de esta semana», «anota 350 de caseta al camión 01 con caja chica».',
+    pasos: ['Escríbele a Dalia lo que quieres en tus palabras: «confirma los viajes de ayer», «asigna el 03 y el 05 al pedido de Santiago», «arma la estimación de N18 de esta semana», «anota 350 de caseta al camión 01 con caja chica», «da de alta al chofer Juan Pérez», «sube la tarifa de escombro a 4,600», «cierra la nómina».',
       'Dalia NO lo hace sola: te muestra una tarjeta con lo que va a hacer y los avisos. Revísala y aprieta "Confirmar" (o "Cancelar").',
       'Se ejecuta con tus permisos, igual que si lo hicieras en la pantalla, y queda en la bitácora como «vía Dalia». La tarjeta caduca en 10 minutos.',
       'Nada se borra por chat, y los importes salen de la tarifa o de la estimación: no se dictan.'] },
-  dalia_foto: { titulo: 'Mandarle a Dalia la foto de la boleta y la remisión', normalmente: 'Captura', palabras: ['foto a dalia', 'mandar foto', 'boleta y remision', 'foto de la remision'],
-    pasos: ['Aprieta el botón "Foto a Dalia" (abajo a la derecha, junto a Dalia).', 'Elige la foto de la boleta, la de la remisión o las dos, y aprieta "Enviar a Dalia".',
-      'Dalia lee los datos, busca el camión por las placas, la obra y la tarifa, y te muestra el viaje en una tarjeta. Si algo falta, lo escoges en la misma tarjeta.',
-      'Aprieta "Confirmar" para registrar el viaje (queda capturado, sin confirmar). Si la boleta es de otro transportista o algo no cuadra, la tarjeta lo dice antes.'] },
+  dalia_foto: { titulo: 'Mandarle a Dalia una foto o un archivo', normalmente: 'Captura, Administrador y Director', palabras: ['foto a dalia', 'mandar foto', 'boleta y remision', 'foto de la remision', 'clip', 'adjuntar', 'archivo', 'pps', 'excel de la planta', 'factura de diesel'],
+    pasos: ['Abre a Dalia y toca el clip (a la izquierda de donde escribes). Puedes escribir antes una nota, por ejemplo «es la remisión».',
+      'Elige el archivo: la foto de la boleta o de la remisión, el PDF o XML de la factura de diésel de la gasolinera, la PPS en Excel, o el Excel de viajes de la planta.',
+      'Dalia lo reconoce por su contenido: con la foto prepara el viaje; con la factura de diésel o la PPS prepara la importación; con el Excel de la planta hace el cruce y te dice qué no coincide (sin cambiar nada).',
+      'Revisa la tarjeta y aprieta "Confirmar". Si algo no cuadra (otro transportista, totales que no suman), la tarjeta lo dice antes.'] },
   reportes: { titulo: 'Reportes', normalmente: 'todos', palabras: ['reporte', 'reportes', 'relacion de viajes', 'imprimir', 'bajar a excel', 'pagos del viernes', 'mis reportes'],
-    pasos: ['Menú > Semana > Reportes. Elige el reporte (relación de viajes por obra, viajes sin remisión, pagos de la semana, resultado por camión o por obra, antigüedad por proveedor, requisiciones sin folio), las fechas o la semana y, si quieres, la obra.',
-      'Aprieta "Armar reporte". Se guarda en «Mis reportes» y se puede "Imprimir" o "Bajar a Excel (CSV)".', 'También se lo puedes pedir a Dalia: «dame la relación de viajes de Acueducto de esta semana».'] }
+    pasos: ['Menú > Semana > Reportes. Escribe lo que quieres en «Pídelo con tus palabras» (por ejemplo, importe de viajes por obra de diciembre) y aprieta "Armar"; o elige un reporte fijo (relación de viajes por obra, viajes sin remisión, pagos de la semana, resultado por camión o por obra, antigüedad por proveedor, requisiciones sin folio), las fechas o la semana y, si quieres, la obra.',
+      'Para el fijo aprieta "Armar reporte". Los dos se guardan en «Mis reportes» y se puede "Imprimir" o "Bajar a Excel (CSV)".', 'También se lo puedes pedir a Dalia: «dame la relación de viajes de Acueducto de esta semana».'] }
 };
 // Permisos REALES de la app (los mismos que valida el servidor). "normalmente" en cada tema es quién suele hacerlo, no quién puede.
 const PERMISOS = {
