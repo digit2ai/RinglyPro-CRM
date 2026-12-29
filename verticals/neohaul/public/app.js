@@ -602,7 +602,7 @@
     };
     ['planta_id', 'obra_id'].forEach((n) => { const el = root.querySelector(`[name=${n}]`); if (el) el.addEventListener('change', sug); });
   }
-  const ALERTA = { remision_unidad_distinta: 'Remisión de otra unidad', toneladas_distintas: 'Toneladas distintas en boleta y remisión', fecha_distinta: 'Fecha distinta en boleta y remisión',
+  const ALERTA = { remision_unidad_distinta: 'Remisión de otra unidad', remision_placas_distintas: 'Placas de la remisión distintas', toneladas_distintas: 'Toneladas distintas en boleta y remisión', fecha_distinta: 'Fecha distinta en boleta y remisión',
     cantidad_distinta: 'Cantidad distinta al neto de la boleta', remision_sin_firma: 'Remisión sin firma', cliente_distinto: 'Cliente distinto en boleta y remisión' };
   const AVISO = { fecha_escrita_distinta: 'La fecha escrita a mano no coincide con la impresa por la báscula: se usó la impresa.', neto_no_cuadra: 'Bruto menos tara no da el neto impreso: revisa el peso.',
     tara_manual: 'La tara se capturó a mano en la báscula.', placas_distintas: 'Las placas escritas no coinciden con las impresas.', otro_transportista: 'El sello no dice Grupo NeoHaul como transportista.',
@@ -719,7 +719,9 @@
         const p = rem.propuesta || {};
         if (p.folio && !val(m, 'remision_no')) m.querySelector('[name=remision_no]').value = p.folio;
         if (p.m3 != null && !val(m, 'm3')) m.querySelector('[name=m3]').value = p.m3;
-        out.textContent = rem.leido_por === 'modelo' ? `Leída: ${[p.folio && 'remisión ' + p.folio, p.unidad && 'unidad ' + p.unidad, p.material, p.toneladas != null && p.toneladas + ' t', p.m3 != null && p.m3 + ' m³', p.viajes != null && p.viajes + ' viajes', p.firmada === 'no' && 'SIN FIRMA'].filter(Boolean).join(' · ')}. Al guardar se compara con la boleta.`
+        const sg = rem.sugerencias || {};
+        for (const k of ['truck_id', 'obra_id']) { const el = m.querySelector(`[name=${k}]`); if (sg[k] && el && !el.value) { el.value = String(sg[k]); el.dispatchEvent(new Event('change')); } }
+        out.textContent = rem.leido_por === 'modelo' ? `Leída: ${[p.folio && 'remisión ' + p.folio, p.unidad && 'unidad ' + p.unidad, p.placas && 'placas ' + p.placas, p.obra && 'obra ' + p.obra, p.material, p.toneladas != null && p.toneladas + ' t', p.m3 != null && p.m3 + ' m³', p.viajes != null && p.viajes + ' viajes', p.firmada === 'no' && 'SIN FIRMA'].filter(Boolean).join(' · ')}. Al guardar se compara con la boleta.`
           : 'Foto guardada. No se pudo leer: escribe el número de remisión.';
       } catch (er) { out.textContent = errMsg(er); }
     };

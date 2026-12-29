@@ -615,6 +615,22 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
     const alD = D.compararDocs({ boleta: { toneladas: 21.04, fecha: '2026-11-23', cliente: 'Structor' }, remision: { unidad: '006', toneladas: 20, fecha: '2026-11-24', firmada: 'no' }, camion: 'RG-06-35-B (01)', cantidad: 21.04, unidad: 'tonelada' });
     ok('boleta contra remisión: unidad, toneladas, fecha y firma', ['remision_unidad_distinta', 'toneladas_distintas', 'fecha_distinta', 'remision_sin_firma'].every((c) => alD.some((a) => a.codigo === c)));
     ok('boleta y remisión iguales: ninguna alerta', D.compararDocs({ boleta: { toneladas: 20, fecha: '2026-11-23' }, remision: { unidad: '01', toneladas: 20, fecha: '2026-11-23', firmada: 'si' }, camion: 'RG-06-35-B (01)', cantidad: 20, unidad: 'tonelada' }).length === 0);
+    // Plantillas reales (fotos 2026-12-29): vale HTR No. 42223 y remisión HTR Folio 1370.
+    const v42223 = D.cleanOcr({ vale_no: '42223', folio: '33257', pedido: '33257', fecha: '05/11/2026', hora: '20:01', fecha_escrita: '05-11-26', placas: 'RM1910B', placas_escritas: 'RM1910B',
+      cliente: 'Inovacrest 2026', producto: 'Marshall 1/2', destino: 'San Nicolás', operador: 'Hector', temperatura: '177 C', transportista: 'HTR',
+      peso_bruto: '8480 kg', peso_tara: '3700 kg TARA MANUAL', peso_neto: '4780 kg', entrego: 'Sauls', firmado: 'no', legible: 'si' });
+    ok('vale 42223: 4780 kg -> 4.78 t, tara manual y otro transportista avisados, sin firma guardado', v42223.toneladas === 4.78 && v42223.origen_toneladas === 'kg_a_t'
+      && v42223.avisos.includes('tara_manual') && v42223.avisos.includes('otro_transportista') && !v42223.avisos.includes('neto_no_cuadra') && v42223.fecha === '2026-11-05' && v42223.firmado === 'no' && v42223.entrego === 'Sauls');
+    ok('vale 42223: limpiar su propia salida da lo mismo', JSON.stringify(D.cleanOcr(v42223)) === JSON.stringify(v42223));
+    const r1370 = D.cleanRemision({ folio: '1370', fecha: '10 11 26', cliente: 'UROS', obra: 'De Acueducto Para Valle Alto', placas: 'RG0636B', unidad: 'GNH003', material: 'BASE', toneladas: '14 Mts', firmada: 'si', legible: 'si' });
+    ok('remisión 1370: fecha en casillas leída, "14 Mts" en columna de toneladas pasa a m3', r1370.fecha === '2026-11-10' && r1370.m3 === 14 && r1370.toneladas === null && r1370.placas === 'RG0636B');
+    ok('remisión 1370: limpiar su propia salida da lo mismo', JSON.stringify(D.cleanRemision(r1370)) === JSON.stringify(r1370));
+    const sgR = D.sugerirRemision(r1370, { trucks: [{ id: 1, placas: 'RG-06-35-B', unidad: 'RG-06-35-B (01)' }, { id: 3, placas: 'RG-06-36-B', unidad: 'RG-06-36-B (03)' }],
+      obras: [{ id: 7, nombre: 'Acueducto Valle Alto', clave: 'ACUEDUCTO' }, { id: 8, nombre: 'Bacheo Santiago', clave: 'E18' }] });
+    ok('remisión 1370: camión por placas y obra por palabras', sgR.truck_id === 3 && sgR.obra_id === 7);
+    ok('remisión 1370: sin placas, el No. Eco GNH003 encuentra la unidad 03', D.sugerirRemision({ unidad: 'GNH003' }, { trucks: [{ id: 3, unidad: 'RG-06-36-B (03)' }, { id: 1, unidad: 'RG-06-35-B (01)' }] }).truck_id === 3);
+    ok('placas de la remisión distintas al camión: alerta', D.compararDocs({ remision: { placas: 'RG0636B' }, placas: 'RG-06-35-B' }).some((a) => a.codigo === 'remision_placas_distintas')
+      && !D.compararDocs({ remision: { placas: 'RG0636B' }, placas: 'RG-06-36-B' }).length);
     ok('remisión: un número absurdo no pasa', D.cleanRemision({ m3: '500', toneladas: '20 t', viajes: '7' }).m3 === null && D.cleanRemision({ toneladas: '20 t' }).toneladas === 20);
     const cz = D.cruzarViajes([{ ticket: 'A1', fecha: '2026-11-03', toneladas: 20 }, { ticket: 'A2', fecha: '2026-11-03', toneladas: 25 }, { ticket: 'A9', fecha: '2026-11-03', toneladas: 5 }],
       [{ id: 1, ticket_no: 'A1', fecha: '2026-11-03', cantidad: 20, unidad: 'tonelada' }, { id: 2, ticket_no: 'A2', fecha: '2026-11-03', cantidad: 20, unidad: 'tonelada' }, { id: 3, ticket_no: 'A7', fecha: '2026-11-03', cantidad: 9, unidad: 'tonelada' }]);

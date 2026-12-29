@@ -28,7 +28,7 @@ const placaKey = (s) => alnum(s).replace(/O/g, '0').replace(/I/g, '1');
 function fechaMx(s) {
   const t = String(s == null ? '' : s).trim();
   if (isoDate(t.slice(0, 10)) && /^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
-  const m = t.match(/^(\d{1,2})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{2,4})/);
+  const m = t.match(/^(\d{1,2})\s*(?:[/\-.]|\s)\s*(\d{1,2})\s*(?:[/\-.]|\s)\s*(\d{2,4})\b/);
   if (!m) return null;
   const y = m[3].length === 2 ? '20' + m[3] : m[3];
   return isoDate(`${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
@@ -71,6 +71,7 @@ function cleanOcr(o) {
     fecha: fecha || fechaEscrita, fecha_impresa: strOrNull(o.fecha_impresa || o.fecha, 30), fecha_escrita: strOrNull(o.fecha_escrita, 30), hora: strOrNull(o.hora, 8),
     placas, placas_escritas: placasEscritas, cliente: strOrNull(o.cliente, 60), producto: strOrNull(o.producto, 60), destino: strOrNull(o.destino, 60),
     operador: strOrNull(o.operador, 80), temperatura: strOrNull(o.temperatura, 20), transportista,
+    entrego: strOrNull(o.entrego, 80), firmado: ['si', 'no'].includes(o.firmado) ? o.firmado : null,
     peso_bruto: strOrNull(o.peso_bruto, 30), peso_tara: strOrNull(o.peso_tara, 30), peso_neto: strOrNull(o.peso_neto, 30),
     toneladas, origen_toneladas: o.origen_toneladas === 'kg_a_t' && origen_t === 'impreso' ? 'kg_a_t' : origen_t,
     legible: ['si', 'parcial', 'no'].includes(o.legible) ? o.legible : 'parcial',
@@ -294,13 +295,33 @@ function parseListaPersonas(texto) {
 function cleanRemision(o) {
   if (!o || typeof o !== 'object') return null;
   const n = (v, max) => { const x = num(typeof v === 'number' ? v : String(v == null ? '' : v).replace(/[^\d.,]/g, '').replace(',', '.')); return x != null && x > 0 && x <= max ? x : null; };
+  // "14 Mts" escrito en la columna de toneladas son METROS: se mueve a m3, nunca se cobra como 14 t.
+  const enMetros = (v) => typeof v === 'string' && /\d\s*(m|mts?|mt|m3|m³|metros?)\b/i.test(v) && !/\b(t|ton|tons|toneladas?)\b/i.test(v);
+  let m3 = n(o.m3, 60), toneladas = n(o.toneladas, 80);
+  if (enMetros(o.toneladas)) { if (m3 == null) m3 = n(o.toneladas, 60); toneladas = null; }
   return {
     folio: idOrNull(o.folio), fecha: fechaMx(o.fecha), cliente: strOrNull(o.cliente, 80), obra: strOrNull(o.obra, 80),
-    unidad: strOrNull(o.unidad, 20), material: strOrNull(o.material, 60), m3: n(o.m3, 60), toneladas: n(o.toneladas, 80),
+    placas: strOrNull(o.placas, 20), unidad: strOrNull(o.unidad, 20), material: strOrNull(o.material, 60), m3, toneladas,
     horas_maquina: n(o.horas_maquina, 24), viajes: (() => { const v = n(o.viajes, 60); return v != null ? Math.round(v) : null; })(),
     entrega: strOrNull(o.entrega, 80), firmada: ['si', 'no'].includes(o.firmada) ? o.firmada : null,
     legible: ['si', 'parcial', 'no'].includes(o.legible) ? o.legible : 'parcial'
   };
+}
+/** Camión por placas (o por número económico si es único) y obra por las palabras de la remisión. Solo sugiere. */
+const PAL_VACIAS = new Set(['PARA', 'OBRA', 'PRIV', 'PRIVADA', 'CALLE', 'COLONIA', 'DEL', 'LAS', 'LOS', 'CON', 'POR', 'PLANTA']);
+function sugerirRemision(r, cat) {
+  const out = { truck_id: null, obra_id: null };
+  if (!r) return out;
+  const act = (cat.trucks || []).filter((t) => t.active !== false);
+  if (r.placas) { const tr = act.filter((t) => t.placas && placaKey(t.placas) === placaKey(r.placas)); if (tr.length === 1) out.truck_id = tr[0].id; }
+  if (!out.truck_id && r.unidad) { const ne = numeroEconomico(r.unidad); const tr = ne != null ? act.filter((t) => numeroEconomico(t.unidad) === ne) : []; if (tr.length === 1) out.truck_id = tr[0].id; }
+  const words = (s) => fold(s).split(/[^A-Z0-9]+/).filter((w) => w.length >= 4 && !PAL_VACIAS.has(w));
+  const rw = words(r.obra);
+  if (rw.length) {
+    const sc = (cat.obras || []).filter((o) => o.active !== false).map((o) => ({ o, s: words(o.nombre + ' ' + (o.clave || '')).filter((w) => rw.includes(w)).length })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+    if (sc.length && (sc.length === 1 || sc[0].s > sc[1].s)) out.obra_id = sc[0].o.id;
+  }
+  return out;
 }
 /** Número económico de una unidad: "RG-06-35-B (01)" -> 1, "006" -> 6. null si no hay uno claro. */
 function numeroEconomico(s) {
@@ -310,6 +331,7 @@ function numeroEconomico(s) {
 }
 const ALERTA_TXT = {
   remision_unidad_distinta: 'La unidad de la remisión no es el camión del viaje.',
+  remision_placas_distintas: 'Las placas de la remisión no son las del camión del viaje.',
   toneladas_distintas: 'Las toneladas de la boleta y de la remisión no coinciden.',
   fecha_distinta: 'La fecha de la boleta y la de la remisión no coinciden.',
   cantidad_distinta: 'La cantidad capturada no es el neto de la boleta.',
@@ -317,9 +339,10 @@ const ALERTA_TXT = {
   cliente_distinto: 'El cliente de la boleta y el de la remisión no coinciden.'
 };
 /** Compara la boleta, la remisión y lo capturado. Devuelve avisos; nunca corrige nada. */
-function compararDocs({ boleta, remision, camion, fecha, cantidad, unidad }) {
+function compararDocs({ boleta, remision, camion, placas, fecha, cantidad, unidad }) {
   const out = [];
   const b = boleta || {}, r = remision || {};
+  if (placas && r.placas && placaKey(placas) !== placaKey(r.placas)) out.push('remision_placas_distintas');
   const ne = camion ? numeroEconomico(camion) : null, nr = r.unidad ? numeroEconomico(r.unidad) : null;
   if (ne != null && nr != null && ne !== nr) out.push('remision_unidad_distinta');
   if (b.toneladas != null && r.toneladas != null) { const d = Math.abs(b.toneladas - r.toneladas); if (d > 0.3 && d / b.toneladas > 0.03) out.push('toneladas_distintas'); }
@@ -442,5 +465,5 @@ function cruzarViajes(filas, viajes) {
   return { coinciden, diferencias, solo_planta, solo_neohaul };
 }
 
-module.exports = { cleanOcr, sugerir, placaKey, fechaMx, peso, dieselFromPdfText, dieselFromXml, cerrarDiesel, parsePps, PPS_COLS, excelDate, categoria, waNumero, parseListaPersonas,
+module.exports = { sugerirRemision, cleanOcr, sugerir, placaKey, fechaMx, peso, dieselFromPdfText, dieselFromXml, cerrarDiesel, parsePps, PPS_COLS, excelDate, categoria, waNumero, parseListaPersonas,
   cleanRemision, numeroEconomico, compararDocs, ALERTA_TXT, elegirTarifa, parsePedido, filasPlanta, cruzarViajes };

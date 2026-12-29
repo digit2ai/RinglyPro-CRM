@@ -28,7 +28,8 @@ Devuelve SOLO un objeto JSON con estas llaves:
 {"vale_no": string|null, "folio": string|null, "pedido": string|null, "fecha": string|null, "hora": string|null, "fecha_escrita": string|null,
  "placas": string|null, "placas_escritas": string|null, "cliente": string|null, "producto": string|null, "destino": string|null,
  "operador": string|null, "temperatura": string|null, "transportista": string|null,
- "peso_bruto": string|null, "peso_tara": string|null, "peso_neto": string|null, "toneladas": string|null, "legible": "si"|"parcial"|"no"}
+ "peso_bruto": string|null, "peso_tara": string|null, "peso_neto": string|null, "toneladas": string|null,
+ "entrego": string|null, "firmado": "si"|"no"|null, "legible": "si"|"parcial"|"no"}
 Reglas:
 - Copia cada valor tal como aparece. No corrijas, no conviertas, no calcules, no restes.
 - "vale_no": el número impreso del vale (por ejemplo, junto a "Nº", en rojo).
@@ -37,6 +38,7 @@ Reglas:
 - "placas": las impresas en el sello (ID/Placas). "placas_escritas": las escritas a mano.
 - "peso_bruto", "peso_tara", "peso_neto": con su unidad tal como aparece (por ejemplo "21070 kg").
 - "toneladas": solo si el ticket imprime el neto en toneladas; si está en kg, null.
+- "entrego": el nombre escrito o firmado junto a "ENTREGÓ", si se lee. "firmado": "si" si el espacio "FIRMA" (de recibido) tiene firma, "no" si está vacío, null si no se ve.
 - Si un dato no se lee con claridad, null. Nunca adivines.
 - Sin texto fuera del JSON.`;
 
@@ -44,13 +46,15 @@ Reglas:
 // número económico de la unidad, material marcado, metros, toneladas, horas máquina, número de viajes, quién entrega y firma.
 const SYSTEM_REMISION = `Lees fotos de remisiones de obra de constructoras en México (por ejemplo, la remisión de HTR Infraestructura que se firma al entregar material).
 Devuelve SOLO un objeto JSON con estas llaves:
-{"folio": string|null, "fecha": string|null, "cliente": string|null, "obra": string|null, "unidad": string|null, "material": string|null,
+{"folio": string|null, "fecha": string|null, "cliente": string|null, "obra": string|null, "placas": string|null, "unidad": string|null, "material": string|null,
  "m3": string|null, "toneladas": string|null, "horas_maquina": string|null, "viajes": string|null, "entrega": string|null,
  "firmada": "si"|"no"|null, "legible": "si"|"parcial"|"no"}
 Reglas:
 - Copia cada valor tal como aparece. No corrijas, no conviertas, no calcules.
-- "folio": el número impreso de la remisión. "unidad": el número económico de la unidad tal como está escrito (por ejemplo "006").
-- "material": el material marcado o escrito (arena, grava, mixto, tierra amarilla, escombro, despalme, sello, base, carpeta u otro).
+- "folio": el número impreso de la remisión. "unidad": el número económico de la unidad tal como está escrito (por ejemplo "006" o, junto a "No. Eco.", "GNH003"). "placas": las placas escritas, si la remisión las trae.
+- "fecha": si viene en casillas DÍA / MES / AÑO, escríbela "dd/mm/aa" con esos tres valores.
+- "material": el renglón de la tabla que está marcado (palomita, cruz o cantidad) o el material escrito (arena, grava, mixto, tierra amarilla, escombro, despalme, sello, base, carpeta u otro).
+- "m3" y "toneladas": copia el valor CON la unidad que tiene escrita (por ejemplo "14 Mts", "20 t"). Si lo escrito dice metros (m, mts, m3), va en "m3" aunque esté en la columna de toneladas.
 - "firmada": "si" si hay una firma de recibido, "no" si el espacio de firma está vacío, null si no se ve.
 - Si un dato no se lee con claridad, null. Nunca adivines.
 - Sin texto fuera del JSON.`;

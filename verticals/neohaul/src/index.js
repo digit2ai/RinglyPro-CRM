@@ -543,7 +543,10 @@ api.post('/viajes/leer-remision', upload.single('foto'), async (req, res) => {
   const f = await storeFile(req, 'remision', req.file);
   if (f.error) return res.status(f.status).json({ error: f.error });
   const raw = f.mime === 'image/jpeg' ? await llm.leerRemision(f.buffer) : null;
-  res.json({ file_id: f.id, propuesta: D.cleanRemision(raw), leido_por: raw ? 'modelo' : (llm.aiEnabled() ? 'sin_lectura' : 'captura_manual') });
+  const propuesta = D.cleanRemision(raw);
+  const sugerencias = propuesta ? D.sugerirRemision(propuesta, { trucks: await sel('SELECT id,placas,unidad,active FROM nh_trucks WHERE tenant_id=:t', { t: req.tenant }),
+    obras: await sel('SELECT id,nombre,clave,active FROM nh_obras WHERE tenant_id=:t', { t: req.tenant }) }) : null;
+  res.json({ file_id: f.id, propuesta, sugerencias, leido_por: raw ? 'modelo' : (llm.aiEnabled() ? 'sin_lectura' : 'captura_manual') });
 });
 /** La tarifa que toca por planta + obra + material. Si hay empate no elige: devuelve las candidatas. */
 api.get('/tarifas/sugerir', async (req, res) => {
@@ -618,7 +621,7 @@ async function buildViaje(req, b, prev) {
   if (!v.cliente_final && boleta && boleta.cliente) v.cliente_final = str(boleta.cliente, 160);
   if (v.m3 == null && v.remision_ocr && v.remision_ocr.m3 != null) v.m3 = v.remision_ocr.m3;
   if (!v.remision_no && v.remision_ocr && v.remision_ocr.folio) v.remision_no = v.remision_ocr.folio;
-  const alertas = D.compararDocs({ boleta, remision: v.remision_ocr, camion: truck && truck.unidad, fecha: v.fecha, cantidad: v.cantidad, unidad: v.unidad });
+  const alertas = D.compararDocs({ boleta, remision: v.remision_ocr, camion: truck && truck.unidad, placas: truck && truck.placas, fecha: v.fecha, cantidad: v.cantidad, unidad: v.unidad });
   v.alertas = alertas.length ? alertas : null;
   return { v, tarifa };
 }
