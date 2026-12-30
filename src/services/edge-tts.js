@@ -65,11 +65,11 @@ function escapeXml(s) {
     .replace(/'/g, '&apos;');
 }
 
-function buildSsml(text, voice, lang, rate) {
+function buildSsml(text, voice, lang, rate, pitch = '+0Hz') {
   return (
     `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${lang}'>` +
     `<voice name='${voice}'>` +
-    `<prosody pitch='+0Hz' rate='${rate}' volume='+0%'>${escapeXml(text)}</prosody>` +
+    `<prosody pitch='${pitch}' rate='${rate}' volume='+0%'>${escapeXml(text)}</prosody>` +
     `</voice></speak>`
   );
 }
@@ -77,13 +77,15 @@ function buildSsml(text, voice, lang, rate) {
 /**
  * Synthesize `text` to an MP3 Buffer.
  * @param {string} text
- * @param {{voice?:string, lang?:string, rate?:string}} [opts]
+ * @param {{voice?:string, lang?:string, rate?:string, pitch?:string, format?:string}} [opts]
  * @returns {Promise<Buffer>}
  */
 function synthesize(text, opts = {}) {
   const voice = opts.voice || DEFAULT_VOICE;
   const lang = opts.lang || (voice.match(/^[a-z]{2}-[A-Z]{2}/) || ['es-MX'])[0];
   const rate = opts.rate || DEFAULT_RATE;
+  const pitch = /^[+-]\d{1,3}Hz$/.test(opts.pitch || '') ? opts.pitch : '+0Hz';
+  const format = /^audio-24khz-\d+kbitrate-mono-mp3$/.test(opts.format || '') ? opts.format : 'audio-24khz-48kbitrate-mono-mp3';
   const connectId = crypto.randomUUID().replace(/-/g, '');
   const gec = generateSecMsGecV2();
   const url = `${WSS_URL}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}&ConnectionId=${connectId}`;
@@ -116,11 +118,11 @@ function synthesize(text, opts = {}) {
       const ts = new Date().toString();
       ws.send(
         `X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n` +
-          '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}'
+          `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"${format}"}}}}`
       );
       ws.send(
         `X-RequestId:${connectId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n` +
-          buildSsml(text, voice, lang, rate)
+          buildSsml(text, voice, lang, rate, pitch)
       );
     });
 
